@@ -5,6 +5,8 @@
 1. 在 **BOS_SystemCheck.xlsx** 填寫每台伺服器的「警告 / 錯誤」O/X 與備註
 2. 把 CSV 全部內容貼到 **系統檢核問題追蹤.xlsx** 留存紀錄
 
+流程圖：[docs/flowchart.md](docs/flowchart.md)
+
 另附 **可忽略事件ID 搜尋工具**，可快速查詢事件 ID 是否在可忽略清單。
 
 ## 檔案說明
