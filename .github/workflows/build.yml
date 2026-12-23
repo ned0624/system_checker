@@ -49,7 +49,7 @@ jobs:
           python ci_monitor_test.py "$env:RUNNER_TEMP\mon"
           if ($LASTEXITCODE -ne 0) { throw "monitor_check test failed" }
 
-      - name: run_weekly flow (event log -> Kettle -> monitor_check -> fill_check, with stubs + real collectors)
+      - name: run_daily / run_weekly flow (daily event log; weekly Kettle -> monitor_check -> fill_check, with stubs + real collectors)
         shell: powershell
         run: |
           python ci_run_weekly_test.py "$env:RUNNER_TEMP\rw"
@@ -58,7 +58,7 @@ jobs:
       - name: Check .bat.txt copies are in sync
         shell: bash
         run: |
-          for f in run_weekly build_exe; do
+          for f in run_weekly run_daily build_exe; do
             iconv -f cp950 -t utf-8 $f.bat | cmp - $f.bat.txt || { echo "$f.bat.txt 與 $f.bat 內容不同，請重新產生"; exit 1; }
           done
 
@@ -159,6 +159,16 @@ jobs:
           if ($out -notmatch [regex]::Escape("Period     : $s ~ $e")) { throw "Period line missing or wrong" }
           python ci_period_check.py "$env:RUNNER_TEMP\per" "$s" "$e"
           if ($LASTEXITCODE -ne 0) { throw "period check failed" }
+          # a2. period ending at 00:00 (run_daily.bat: yesterday 00:00 ~ today 00:00): file date = the day before the end
+          $s1 = $now.AddDays(-3).ToString('yyyy-MM-dd')
+          $e1 = $now.ToString('yyyy-MM-dd')
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\EventLogCheck_Local.ps1 -StartTime $s1 -EndTime $e1 -OutDir "$env:RUNNER_TEMP\per1" -LogDir "$env:RUNNER_TEMP\per_logs" -ExcludeFile "$env:RUNNER_TEMP\none.txt" 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -notin 0, 2) { throw "period ending at 00:00 failed: $LASTEXITCODE" }
+          if (Test-Path "$env:RUNNER_TEMP\per1") {
+            python ci_period_check.py "$env:RUNNER_TEMP\per1" "$s1 00:00" "$e1 00:00"
+            if ($LASTEXITCODE -ne 0) { throw "period check (00:00 end) failed" }
+          }
           # b. only StartTime: end = now
           $s2 = $now.AddDays(-3).ToString('yyyy-MM-dd')
           $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\EventLogCheck_Local.ps1 -StartTime $s2 -OutDir "$env:RUNNER_TEMP\per2" -LogDir "$env:RUNNER_TEMP\per_logs" -ExcludeFile "$env:RUNNER_TEMP\none.txt" 2>&1 | Out-String
@@ -243,7 +253,7 @@ jobs:
           New-Item -ItemType Directory -Force $out, "$out\EventLog", "$out\logs" | Out-Null
           # 共用設定檔放在根目錄：Kettle、monitor_check、fill_check 都讀 SystemCheck\config.json
           Copy-Item config.json, dist\monitor_check.exe, dist\fill_check.exe $out
-          Copy-Item dist\search_ignore.exe, run_weekly.bat, run_weekly.ps1, EventLogCheck.ps1, EventLogCheck_Local.ps1, excluded_ids.txt, README.md $out
+          Copy-Item dist\search_ignore.exe, run_weekly.bat, run_daily.bat, run_weekly.ps1, EventLogCheck.ps1, EventLogCheck_Local.ps1, excluded_ids.txt, README.md $out
           Compress-Archive -Path $out -DestinationPath SystemCheck.zip
           Copy-Item dist\search_ignore.exe search_ignore.exe
 
@@ -279,7 +289,7 @@ jobs:
           name: SystemCheck v1.0.${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           body: |
-            - SystemCheck.zip：解壓到 D:\ 會得到 D:\SystemCheck（fill_check.exe、monitor_check.exe、search_ignore.exe、run_weekly.bat、run_weekly.ps1、EventLogCheck.ps1、config.json）
+            - SystemCheck.zip：解壓到 D:\ 會得到 D:\SystemCheck（fill_check.exe、monitor_check.exe、search_ignore.exe、run_daily.bat、run_weekly.bat、run_weekly.ps1、EventLogCheck.ps1、config.json）
             - search_ignore.exe：可忽略事件ID 搜尋工具，單一檔案
             - SystemCheck\monitor_check.exe：分析 Kettle 匯出的監控 CSV（超過 spec、持續上升）
             - 設定檔只有一份 SystemCheck\config.json（Kettle、monitor_check、fill_check 共用），使用前請修改其中的路徑

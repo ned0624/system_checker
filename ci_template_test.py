@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """CI: fill_check template mode end to end.
 
-Builds a template check sheet + tracking file + CSVs in a temp folder, runs fill_check.py --week W2642
-twice (second run must keep manual edits) and checks the generated weekly file.
+Builds a template check sheet + tracking file + CSVs in a temp folder, runs fill_check.py --date 2026-10-16
+(week W2642, events of the daily CSVs 2026-10-09 ~ 10-15) twice (second run must keep manual edits) and checks the generated weekly file.
 Usage: python ci_template_test.py <empty temp folder>
 """
 import json
@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import openpyxl
 from openpyxl.styles import PatternFill
@@ -24,7 +24,8 @@ tmp = os.path.abspath(sys.argv[1])
 # mode: weekswap (no link_target) / rule (link_target, link_text null) / ruletext (link_target + link_text)
 #       locked (file open by someone) / weekdir (paths.csv_dir contains {week})
 #       monitor (Kettle monitor CSVs -> CPU/Memory/Disk 2 columns marked O in the template + notes)
-#       serverlist (eventlog.server_list: servers not in the list are left blank, list servers missing in the sheet warned)
+#       serverlist (eventlog.server_list: rows not in the list are left unchanged, list servers missing in the sheet warned)
+# weekdir 另外測：跨週的每日 CSV 資料夾、某天撈取失敗 / 某天沒有撈取紀錄 → O 留空白 + 備註
 MODE = sys.argv[2] if len(sys.argv) > 2 else "weekswap"
 os.makedirs(tmp, exist_ok=True)
 app = os.path.join(tmp, "app")
@@ -75,11 +76,13 @@ ig.title = "可忽略事件ID"
 ig.append(["可忽略事件ID"])
 ig.append([10016])
 tr = wb.create_sheet("事件檢視器_BOS")
-tr.append(["Server Name", "周", "錯誤/警告", "事件識別碼", "記錄檔名稱", "事件內容", "可能造成的影響", "Action", "可忽略"])
+# weekswap 模式的追蹤表沒有「來源」欄 → 提醒、其他欄照貼
+tr.append(["Server Name", "周", "錯誤/警告", "事件識別碼", "記錄檔名稱"] + ([] if MODE == "weekswap" else ["來源"])
+          + ["事件內容", "可能造成的影響", "Action", "可忽略"])
 track = os.path.join(tmp, "track.xlsx")
 wb.save(track)
 
-# ---- CSVs: SRV-A this week (W2642 = 2026-10-12..18), SRV-B only last week ----
+# ---- 每日 CSV（填表日 2026-10-16 → 讀 10/09 ~ 10/15）：SRV-A 兩天（同一事件合併），SRV-B 只有範圍外的 10/08 ----
 csv_dir = os.path.join(tmp, "csv")
 csv_setting = csv_dir
 if MODE == "weekdir":   # csv_dir with {week}: CSVs live in the week folder
@@ -88,14 +91,22 @@ if MODE == "weekdir":   # csv_dir with {week}: CSVs live in the week folder
 os.makedirs(csv_dir, exist_ok=True)
 # monitor_check 的報表放在同一個資料夾時不能當成事件 CSV 讀
 open(os.path.join(csv_dir, "20261015_monitor_report.csv"), "w", encoding="utf-8-sig").write("host,result,metric\nX,OK,cpu\n")
-hdr = "LevelDisplayName,Id,LogName,Message,TimeCreated,Count\n"
+hdr = "LevelDisplayName,Id,ProviderName,LogName,Message,TimeCreated,Count\n"
+TPM = "Microsoft-Windows-TPM-WMI"
 open(os.path.join(csv_dir, "20261015_SRV-A.csv"), "w", encoding="utf-8-sig").write(
-    hdr + "錯誤,1801,System,boot cert,2026-10-15 10:00:00,1\n警告,10016,System,DCOM,2026-10-15 10:00:00,3\n")
+    hdr + f"錯誤,1801,{TPM},System,boot cert,2026-10-15 10:00:00,1\n警告,10016,DCOM,System,DCOM,2026-10-15 10:00:00,3\n")
+# 10/10 在 W2641：weekdir 模式放在 W2641 的資料夾（每一天到它所在週的資料夾找）
+csv_dir_1010 = os.path.join(tmp, "W2641", "csv") if MODE == "weekdir" else csv_dir
+os.makedirs(csv_dir_1010, exist_ok=True)
+open(os.path.join(csv_dir_1010, "20261010_SRV-A.csv"), "w", encoding="utf-8-sig").write(
+    hdr + f"錯誤,1801,{TPM},System,boot cert (old),2026-10-10 09:00:00,2\n")
 open(os.path.join(csv_dir, "20261008_SRV-B.csv"), "w", encoding="utf-8-sig").write(
-    hdr + "錯誤,999,System,last week error,2026-10-08 10:00:00,1\n")
+    hdr + "錯誤,999,X,System,last week error,2026-10-08 10:00:00,1\n")
+open(os.path.join(csv_dir, "20261016_SRV-B.csv"), "w", encoding="utf-8-sig").write(   # 填表日當天：不讀
+    hdr + "錯誤,998,X,System,today error,2026-10-16 01:00:00,1\n")
 if MODE == "serverlist":   # SRV-Y 在清單也有 CSV，但檢核表沒有這台 → [SKIP]（不重複提醒）
     open(os.path.join(csv_dir, "20261015_SRV-Y.csv"), "w", encoding="utf-8-sig").write(
-        hdr + "錯誤,1801,System,boot cert,2026-10-15 10:00:00,1\n")
+        hdr + f"錯誤,1801,{TPM},System,boot cert,2026-10-15 10:00:00,1\n")
 
 out_pattern = os.path.join(tmp, "out", "{week}", "BOS_{week}.xlsx")
 cfg = {
@@ -143,21 +154,41 @@ if MODE == "monitor":
                [(75.0 if 100 <= i < 104 or 500 <= i < 503 else 0.0 if not 2 * DAY <= i < 3 * DAY + 120 else None, None)
                 for i in range(7 * DAY)])
     # SRV-D: 沒有 CSV → CPU 空白 + 備註
-if MODE == "weekdir":   # 每日 log：最後一次撈取 SRV-D 失敗（RPC）；前一次 SRV-B 失敗但之後那次沒失敗 → SRV-B 照舊 O O
-    os.makedirs(os.path.join(tmp, "W2642", "logs"), exist_ok=True)
-    open(os.path.join(tmp, "W2642", "logs", "20261016.log"), "w", encoding="utf-8-sig").write(
-        "===== EventLogCheck start 2026-10-16 08:00:00 =====\n"
-        "SRV-B\n  [ERROR] SRV-B cannot list event logs: timeout\n  FAILED: SRV-B\n"
-        "===== EventLogCheck done: 2 servers: 0 with CSV, 1 without events, 1 failed =====\n"
-        "===== EventLogCheck start 2026-10-16 09:00:00 =====\n"
-        "SRV-D\n  [ERROR] SRV-D cannot list event logs: RPC 伺服器無法使用。\n"
-        "  FAILED: SRV-D\n===== EventLogCheck done: 2 servers: 0 with CSV, 1 without events, 1 failed =====\n")
+
+
+def day_run(day, failed=None, at="00:30:00", done=True):
+    """run_daily.bat 在 day 隔天撈 day 那天的紀錄，寫進隔天的每日 log（log_dir 有 {week} 時是隔天所在週的資料夾）"""
+    run_day = day + timedelta(days=1)
+    folder = (os.path.join(tmp, f"W{run_day.isocalendar()[0] % 100:02d}{run_day.isocalendar()[1]:02d}", "logs")
+              if MODE == "weekdir" else os.path.join(tmp, "logs"))
+    os.makedirs(folder, exist_ok=True)
+    lines = [f"===== EventLogCheck start {run_day:%Y-%m-%d} {at} =====",
+             f"Period     : {day:%Y-%m-%d} 00:00 ~ {run_day:%Y-%m-%d} 00:00 (week W2642)"]
+    for h, why in (failed or {}).items():
+        lines += [h, f"  [ERROR] {h} cannot list event logs: {why}"]
+    lines += [f"  FAILED: {h}" for h in (failed or {})]
+    if done:
+        lines.append("===== EventLogCheck done: 5 servers: 1 with CSV, 3 without events, 1 failed =====")
+    open(os.path.join(folder, f"{run_day:%Y%m%d}.log"), "a", encoding="utf-8").write("\n".join(lines) + "\n")
+
+
+# 每日 log：10/09 ~ 10/15 每天都有撈取紀錄
+for i in range(7):
+    d = date(2026, 10, 9) + timedelta(days=i)
+    if MODE == "weekdir" and d == date(2026, 10, 15):
+        # 10/15 撈兩次：第一次 SRV-B 失敗、第二次（較晚）只有 SRV-D 失敗 → 以最後一次為準
+        day_run(d, {"SRV-B": "timeout"}, at="00:30:00")
+        day_run(d, {"SRV-D": "RPC 伺服器無法使用。"}, at="09:00:00")
+    elif MODE == "weekdir" and d == date(2026, 10, 12):
+        day_run(d, done=False)   # 10/12 撈取中斷（沒有結束行）→ 這天算沒有撈取紀錄
+    else:
+        day_run(d)
 json.dump(cfg, open(os.path.join(tmp if MODE == "weekdir" else app, "config.json"), "w", encoding="utf-8"),
           ensure_ascii=False, indent=2)
 
 
 def run(*extra):
-    r = subprocess.run([sys.executable, os.path.join(app, "fill_check.py"), "--week", "W2642", *extra],
+    r = subprocess.run([sys.executable, os.path.join(app, "fill_check.py"), "--date", "2026-10-16", *extra],
                        capture_output=True, text=True, encoding="utf-8", errors="replace",
                        env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     print(r.stdout, r.stderr)
@@ -171,10 +202,18 @@ def run(*extra):
 first_out = run()
 if MODE == "serverlist":
     assert "Server list: " + os.path.join(tmp, "servers.txt") + " (5 servers)" in first_out, first_out
-    assert "SRV-E: WARN: in check sheet but not in server list" in first_out, first_out
-    assert "SRV-C: WARN" not in first_out and "SRV-D: WARN" not in first_out, first_out
+    assert "Servers not in the server list, rows left unchanged: SRV-C, SRV-E" in first_out, first_out
+    assert "SRV-C: WARN" not in first_out and "SRV-D: WARN" not in first_out and "SRV-E: WARN" not in first_out
+    assert "SRV-E" not in first_out.split("===== Done")[1], first_out   # 不在清單：不列在彙總
     assert "SRV-X: WARN: in server list but not in check sheet" in first_out, first_out
-    assert "[SKIP] 20261015_SRV-Y.csv" in first_out and "SRV-Y: WARN" not in first_out, first_out
+    assert "[SKIP] SRV-Y" in first_out and "SRV-Y: WARN" not in first_out, first_out
+assert "event CSVs of 2026-10-09 ~ 2026-10-15 (7 days): " in first_out, first_out
+assert ("skipped 2 files of other days" in first_out) if MODE != "weekdir" else True, first_out
+if MODE == "weekswap":
+    assert "Tracking sheet has no column ['來源']" in first_out, first_out
+if MODE == "weekdir":
+    assert "2026-10-12: [WARN] no completed EventLogCheck run" in first_out, first_out
+    assert "2026-10-15: OK, failed: SRV-D (RPC 伺服器無法使用。)" in first_out, first_out
 if MODE == "weekdir":   # log_dir with {week}: log goes to the week folder, no literal {week} folder
     assert glob.glob(os.path.join(tmp, "W2642", "logs", "*.log")), "log not written to week folder"
     assert not os.path.exists(os.path.join(tmp, "{week}")), "literal {week} folder created"
@@ -183,26 +222,36 @@ assert os.path.isfile(out), "weekly file not created in W2642 folder"
 ws = openpyxl.load_workbook(out).active
 v = lambda ref: ws[ref].value
 
-# SRV-A (row 2): error X (1801), warning O (10016 ignorable), note has 1801 only
-assert (v("C2"), v("D2")) == ("X", "O"), (v("C2"), v("D2"))
-assert "1801" in v("H2") and "10016" not in v("H2"), v("H2")
-# SRV-B (row 3): only last week's CSV -> treated as no CSV -> O O
-assert (v("C3"), v("D3")) == ("O", "O") and (MODE == "monitor" or v("H3") is None), (v("C3"), v("D3"), v("H3"))
+GAP_1012 = "[事件] 未完整撈取：10/12 沒有撈取紀錄"
+# SRV-A (row 2): error X (1801，兩天合併成一筆、說明取最新), warning O (10016 ignorable), note has 1801 only
+# weekdir: 10/12 沒撈到 → 沒問題的警告欄不能填 O，留空白
+assert (v("C2"), v("D2")) == ("X", None if MODE == "weekdir" else "O"), (v("C2"), v("D2"))
+assert v("H2").split("\n")[0] == f"[錯誤] 1801 ({TPM}) boot cert" and "10016" not in v("H2"), v("H2")
+assert v("H2").count("1801") == 1, v("H2")
+if MODE == "weekdir":
+    assert v("H2").split("\n")[1] == GAP_1012, v("H2")
+# SRV-B (row 3): only last week's / today's CSV -> treated as no CSV -> O O
+if MODE == "weekdir":
+    assert (v("C3"), v("D3"), v("H3")) == (None, None, GAP_1012), (v("C3"), v("D3"), v("H3"))
+else:
+    assert (v("C3"), v("D3")) == ("O", "O") and (MODE == "monitor" or v("H3") is None), (v("C3"), v("D3"), v("H3"))
 # SRV-C (row 4): gray cells untouched
 assert (v("C4"), v("D4"), v("E4")) == (None, None, None), (v("C4"), v("D4"), v("E4"))
 # SRV-D (row 5): theme-gray antivirus untouched, events O O
-if MODE == "weekdir":   # log 記錄撈取失敗 → 不填 O O，留空白 + 備註原因
+if MODE == "weekdir":   # log 記錄撈取失敗 → 不填 O O，留空白 + 備註原因（10/12 沒紀錄、10/15 最後一次撈取失敗）
     assert v("E5") is None and (v("C5"), v("D5")) == (None, None), (v("E5"), v("C5"), v("D5"))
-    assert v("H5") == "[事件] 撈取失敗：RPC 伺服器無法使用。", v("H5")
+    assert v("H5") == "[事件] 未完整撈取：10/12 沒有撈取紀錄；10/15 撈取失敗（RPC 伺服器無法使用。）", v("H5")
 else:
     assert v("E5") is None and (v("C5"), v("D5")) == ("O", "O"), (v("E5"), v("C5"), v("D5"))
 # separator row 6 untouched
 assert all(v(f"{c}6") is None for c in "BCDEFGH"), [v(f"{c}6") for c in "BCDEFGH"]
 # SRV-E (row 7): black error cell untouched, warning O, antivirus O
-if MODE == "serverlist":   # 不在 server list → 沒撈過，事件欄留空白 + 備註
-    assert v("C7") is None and v("D7") is None and v("E7") == "O", (v("C7"), v("D7"), v("E7"))
-    assert v("H7") == "[事件] 不在 server list，未撈取", v("H7")
-    assert v("H4") is None, v("H4")   # SRV-C 事件欄灰底（不檢查事件）→ 不寫備註
+if MODE == "serverlist":   # 不在 server list → 整列不動：事件、防毒、連結、備註都和範本一樣
+    tpl_ws = openpyxl.load_workbook(tpl).active
+    for row in (4, 7):   # SRV-C、SRV-E
+        assert [v(f"{c}{row}") for c in "BCDEFGH"] == [tpl_ws[f"{c}{row}"].value for c in "BCDEFGH"], row
+elif MODE == "weekdir":
+    assert v("C7") is None and v("D7") is None and v("E7") == "O" and v("H7") == GAP_1012, (v("D7"), v("H7"))
 else:
     assert v("C7") is None and v("D7") == "O" and v("E7") == "O", (v("C7"), v("D7"), v("E7"))
 # antivirus O on normal rows
@@ -242,6 +291,13 @@ trs = openpyxl.load_workbook(track)["事件檢視器_BOS"]
 pasted = [(r[0], r[1]) for r in trs.iter_rows(min_row=2, values_only=True) if r[0]]
 expect_pasted = {("SRV-A", "W2642"), ("SRV-Y", "W2642")} if MODE == "serverlist" else {("SRV-A", "W2642")}
 assert pasted and set(pasted) == expect_pasted, pasted
+thead = [c.value for c in trs[1]]
+rows_a = [dict(zip(thead, r)) for r in trs.iter_rows(min_row=2, values_only=True) if r[0] == "SRV-A"]
+assert sorted(r["事件識別碼"] for r in rows_a) == [1801, 10016], rows_a   # 兩天的 1801 合併成一筆
+r1801 = next(r for r in rows_a if r["事件識別碼"] == 1801)
+assert r1801["事件內容"] == "boot cert", r1801   # 取最新那天的說明
+if MODE != "weekswap":
+    assert r1801["來源"] == TPM, r1801
 
 # second run keeps manual edits made in the weekly file
 wb = openpyxl.load_workbook(out)
@@ -277,7 +333,7 @@ if MODE == "serverlist":
     o = run()
     assert "[WARN] cannot read server list" in o and "server list: WARN" in o, o
     ws = openpyxl.load_workbook(out).active
-    assert ws["D7"].value == "O" and ws["H7"].value is None, (ws["D7"].value, ws["H7"].value)
+    assert ws["D7"].value == "O" and ws["H7"].value is None and ws["E7"].value == "O", (ws["D7"].value, ws["H7"].value)
     # 撈取腳本是 EventLogCheck_Local.ps1（只撈本機）→ 不檢查清單
     open(os.path.join(tmp, "servers.txt"), "w").write("SRV-A\n")
     cfg["weekly"]["collector"] = "EventLogCheck_Local.ps1"
@@ -321,7 +377,7 @@ fc.is_locked = fake_is_locked
 fc.time.sleep = lambda s: None
 fc.RETRY_SECONDS, fc.MAX_WAIT_MINUTES = 1, 1
 buf = io.StringIO()
-sys.argv = ["fill_check.py", "--week", "W2642"]
+sys.argv = ["fill_check.py", "--date", "2026-10-16"]
 with contextlib.redirect_stdout(buf):
     try:
         fc.main()
@@ -379,7 +435,7 @@ if os.name == "nt":
     def run_with_wait(retry, max_min):
         cfg["wait_if_open"] = {"retry_seconds": retry, "max_wait_minutes": max_min}
         json.dump(cfg, open(os.path.join(app, "config.json"), "w", encoding="utf-8"), ensure_ascii=False)
-        r = subprocess.run([sys.executable, os.path.join(app, "fill_check.py"), "--week", "W2642"],
+        r = subprocess.run([sys.executable, os.path.join(app, "fill_check.py"), "--date", "2026-10-16"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=dict(os.environ, PYTHONIOENCODING="utf-8"))
         print(r.stdout, r.stderr)

@@ -1,5 +1,7 @@
 # Collect event log errors/warnings of a period (default: last 7 days) from every server in the server list (remote),
-# one CSV per server: <OutDir>\yyyyMMdd_<server>.csv
+# one CSV per server: <OutDir>\yyyyMMdd_<server>.csv (date = end of the period; a period ending at 00:00 = the day before)
+# run_weekly.ps1 -Mode daily (run_daily.bat) runs this every day for yesterday 00:00 ~ today 00:00
+# CSV columns: LevelDisplayName, Id, ProviderName, LogName, Message, TimeCreated, Count
 # Usage: powershell -ExecutionPolicy Bypass -File EventLogCheck.ps1 [-ServerList ...] [-OutDir ...] [-LogDir ...] [-StartTime 2026-10-15] [-EndTime 2026-10-22] [-Days 7] [-ExcludeFile ...]
 # - Only Critical/Error/Warning (Level 1-3), no Information
 # - Unreachable server or no errors/warnings left after exclusion: no CSV, reported in the log
@@ -119,16 +121,23 @@ if ($start -ge $end) {
     Write-Host "[ERROR] StartTime ($($start.ToString('yyyy-MM-dd HH:mm'))) must be earlier than EndTime ($($end.ToString('yyyy-MM-dd HH:mm')))"
     exit 1
 }
-# CSV file date and {week} follow the END of the period (= today when EndTime is not set)
-$date    = $end.ToString('yyyyMMdd')
-$week    = Get-IsoWeek $end
+# CSV file date and {week} follow the END of the period (= today when EndTime is not set).
+# A period that ends at 00:00 belongs to the day before: run_weekly.ps1 -Mode daily collects
+# yesterday 00:00 ~ today 00:00, and that CSV is named with yesterday's date.
+$fileDay = if ($end.TimeOfDay.Ticks -eq 0) { $end.AddDays(-1) } else { $end }
+$date    = $fileDay.ToString('yyyyMMdd')
+$week    = Get-IsoWeek $fileDay
 $period  = "$($start.ToString('yyyy-MM-dd HH:mm')) ~ $($end.ToString('yyyy-MM-dd HH:mm')) (week $week)"
 
 # {week} / {yyyy} / {yy} / {ww} in paths -> this week, e.g. ...\System Check\{week}\Reference\BOS -> ...\W2643\...
+# LogDir uses the week of TODAY: the log is the day log of this run (yyyyMMdd.log of today),
+# shared with run_weekly.ps1 / Kettle / monitor_check / fill_check
+$runWeek = Get-IsoWeek (Get-Date)
 foreach ($key in @('ServerList', 'OutDir', 'LogDir', 'ExcludeFile')) {
     $val = Get-Variable -Name $key -ValueOnly
+    $wk = if ($key -eq 'LogDir') { $runWeek } else { $week }
     if ($val) {
-        Set-Variable -Name $key -Value ($val.Replace('{week}', $week).Replace('{yyyy}', '20' + $week.Substring(1, 2)).Replace('{yy}', $week.Substring(1, 2)).Replace('{ww}', $week.Substring(3, 2)))
+        Set-Variable -Name $key -Value ($val.Replace('{week}', $wk).Replace('{yyyy}', '20' + $wk.Substring(1, 2)).Replace('{yy}', $wk.Substring(1, 2)).Replace('{ww}', $wk.Substring(3, 2)))
     }
 }
 $utf8Bom = New-Object Text.UTF8Encoding($true)
@@ -158,7 +167,7 @@ foreach ($dir in @($OutDir, $LogDir)) {
         exit 1
     }
 }
-$logFile = Join-Path $LogDir "${date}.log"
+$logFile = Join-Path $LogDir ((Get-Date).ToString('yyyyMMdd') + '.log')   # day log of this run
 $logBroken = $false
 
 # Level name from the level number, not LevelDisplayName (empty for some providers).
@@ -245,13 +254,14 @@ function Export-ServerEvents([string]$server, [string]$name) {
         [pscustomobject]@{
             LevelDisplayName = $levelNames[[int]$e.Level]
             Id               = $e.Id
+            ProviderName     = $e.ProviderName
             LogName          = $e.LogName
             Message          = $e.Message
             TimeCreated      = $e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
             Count            = $_.Count
             Level            = [int]$e.Level
         }
-    } | Sort-Object Level, Id | Select-Object LevelDisplayName, Id, LogName, Message, TimeCreated, Count)
+    } | Sort-Object Level, Id | Select-Object LevelDisplayName, Id, ProviderName, LogName, Message, TimeCreated, Count)
 
     # Nothing left after exclusion: no CSV, only a log line
     if ($rows.Count -eq 0) {

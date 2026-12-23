@@ -23,7 +23,8 @@
     "csv": {
         "id_column": "Id",
         "level_column": "LevelDisplayName",
-        "desc_column": "Message"
+        "desc_column": "Message",
+        "provider_column": "ProviderName"
     },
     "check_sheet": {
         "template": "D:/SystemCheck/template/BOS_系統穩定健檢狀態記錄表_template.xlsx",
@@ -47,6 +48,7 @@
             "錯誤/警告": "LevelDisplayName",
             "事件識別碼": "Id",
             "記錄檔名稱": "LogName",
+            "來源": "ProviderName",
             "事件內容": "Message"
         },
         "ignore_header": "可忽略",

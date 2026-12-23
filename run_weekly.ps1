@@ -1,21 +1,26 @@
-# Weekly system check (run_weekly.bat runs this file):
-#   [1/4] collect event log CSVs     EventLogCheck.ps1 / EventLogCheck_Local.ps1, paths from config.json
-#   [2/4] export monitor data        Kettle job (Kitchen, run from the Kettle folder)
-#   [3/4] monitor report             monitor_check
-#   [4/4] fill check sheet and tracking sheet   fill_check
-# All settings come from config.json in this folder:
-#   weekly.collector / weekly.kitchen / weekly.kettle_job
-#   paths.csv_dir -> -OutDir, log_dir -> -LogDir, eventlog.server_list / exclude_file / days / start_time / end_time
+# Weekly / daily system check. Two schedules, all settings from config.json in this folder:
+#   run_daily.bat  -> run_weekly.ps1 -Mode daily  (every day)
+#     [1/1] collect event log CSVs of YESTERDAY (00:00 ~ 00:00)   EventLogCheck.ps1 / EventLogCheck_Local.ps1
+#           CSV file name yyyyMMdd_<server>.csv = yesterday's date
+#   run_weekly.bat -> run_weekly.ps1              (once a week)
+#     [1/3] export monitor data        Kettle job (Kitchen, run from the Kettle folder)
+#     [2/3] monitor report             monitor_check
+#     [3/3] fill check sheet and tracking sheet   fill_check (reads the daily event CSVs of the last eventlog.days days)
+# Settings: weekly.collector / weekly.kitchen / weekly.kettle_job
+#   paths.csv_dir -> -OutDir, log_dir -> -LogDir, eventlog.server_list / exclude_file -> collector
 # Failure handling:
-#   [1/4] fails (exit 1)          -> stop, nothing else runs
-#   [2/4] Kettle fails            -> fill_check still runs with --clear-monitor (monitor columns cleared)
-#   [3/4] monitor_check fails     -> warning only: fill_check reads the Kettle CSVs itself, the report is just for reading
+#   daily: collector fails (exit 1)  -> exit 1; fill_check later leaves that day's servers blank (see the log)
+#   [1/3] Kettle fails               -> fill_check still runs with --clear-monitor (monitor columns cleared)
+#   [2/3] monitor_check fails        -> warning only: fill_check reads the Kettle CSVs itself, the report is just for reading
 # Log: everything goes to one file <log_dir>\yyyyMMdd.log - these messages, EventLogCheck.ps1, the Kettle log,
 #      monitor_check and fill_check (all append to the same file)
-# Exit code: 1 = config or event log collection failed, otherwise fill_check's exit code (3 = Excel file open)
+# Exit code: daily: 0 = OK (also when no events), 1 = config or collection failed
+#            weekly: 1 = config failed, otherwise fill_check's exit code (3 = Excel file open)
 # Keep this file pure ASCII (Windows PowerShell 5.1 reads BOM-less files as ANSI)
 param(
-    [string]$Base = $PSScriptRoot
+    [string]$Base = $PSScriptRoot,
+    [ValidateSet('weekly', 'daily')]
+    [string]$Mode = 'weekly'
 )
 
 $config = Join-Path $Base 'config.json'
@@ -80,7 +85,7 @@ function Write-Log([string]$msg) {
 }
 
 Write-Log ""
-Write-Log "===== run_weekly start $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ====="
+Write-Log "===== run_$Mode start $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ====="
 Write-Log "Config: $config"
 if ($logFile) { Write-Log "Log   : $logFile" }
 
@@ -91,47 +96,52 @@ $kettleJob = Resolve-ConfigPath $weekly.kettle_job
 $failed    = @()
 $reportFailed = $false
 
-# ---------- [1/4] event logs ----------
-Write-Log ""
-Write-Log "[1/4] Collecting event logs with $collector ..."
-$script = Join-Path $Base $collector
-if (-not (Test-Path -LiteralPath $script -PathType Leaf)) {
-    Write-Log "[ERROR] Collector not found: $script - check weekly.collector in config.json"
-    exit 1
-}
-$el = $cfg.eventlog
-$values = [ordered]@{
-    OutDir      = Resolve-ConfigPath $cfg.paths.csv_dir
-    LogDir      = Resolve-ConfigPath $cfg.log_dir
-    ServerList  = Resolve-ConfigPath $el.server_list
-    ExcludeFile = Resolve-ConfigPath $el.exclude_file
-    Days        = [string]$el.days
-    StartTime   = [string]$el.start_time
-    EndTime     = [string]$el.end_time
-}
-# Only parameters the collector has (EventLogCheck_Local.ps1 has no -ServerList); empty settings are not passed
-$accepted = (Get-Command -Name $script).Parameters.Keys
-$params = [ordered]@{}
-foreach ($k in $values.Keys) {
-    if (-not [string]::IsNullOrWhiteSpace($values[$k]) -and $accepted -contains $k) { $params[$k] = $values[$k] }
-}
-foreach ($k in $params.Keys) { Write-Log ("  -{0,-11} {1}" -f $k, $params[$k]) }
-& $script @params
-$code = $LASTEXITCODE
-if ($code -eq 2) {
-    # No errors/warnings left after exclusion: no CSV. fill_check still creates this week's check sheet.
-    Write-Log "No error/warning events after exclusion - no CSV written this time."
-}
-elseif ($code -ne 0) {
+if ($Mode -eq 'daily') {
+    # ---------- daily: event logs of yesterday ----------
+    $today = (Get-Date).Date
+    $from  = $today.AddDays(-1).ToString('yyyy-MM-dd')
+    $to    = $today.ToString('yyyy-MM-dd')
     Write-Log ""
-    Write-Log "[ERROR] Event log collection failed. Stopped before Kettle and filling the Excel files."
-    Write-Log "        See the messages above and the log folder - log_dir in config.json"
-    exit 1
+    Write-Log "[1/1] Collecting event logs of $from with $collector ..."
+    $script = Join-Path $Base $collector
+    if (-not (Test-Path -LiteralPath $script -PathType Leaf)) {
+        Write-Log "[ERROR] Collector not found: $script - check weekly.collector in config.json"
+        exit 1
+    }
+    $el = $cfg.eventlog
+    $values = [ordered]@{
+        OutDir      = Resolve-ConfigPath $cfg.paths.csv_dir
+        LogDir      = Resolve-ConfigPath $cfg.log_dir
+        ServerList  = Resolve-ConfigPath $el.server_list
+        ExcludeFile = Resolve-ConfigPath $el.exclude_file
+        StartTime   = $from
+        EndTime     = $to
+    }
+    # Only parameters the collector has (EventLogCheck_Local.ps1 has no -ServerList); empty settings are not passed
+    $accepted = (Get-Command -Name $script).Parameters.Keys
+    $params = [ordered]@{}
+    foreach ($k in $values.Keys) {
+        if (-not [string]::IsNullOrWhiteSpace($values[$k]) -and $accepted -contains $k) { $params[$k] = $values[$k] }
+    }
+    foreach ($k in $params.Keys) { Write-Log ("  -{0,-11} {1}" -f $k, $params[$k]) }
+    & $script @params
+    $code = $LASTEXITCODE
+    if ($code -eq 2) {
+        Write-Log "No error/warning events after exclusion - no CSV written for $from."
+    }
+    elseif ($code -ne 0) {
+        Write-Log ""
+        Write-Log "[ERROR] Event log collection of $from failed. See the messages above."
+        Write-Log "        The weekly check sheet leaves the affected servers blank with the reason."
+        exit 1
+    }
+    Write-Log "Done."
+    exit 0
 }
 
-# ---------- [2/4] Kettle ----------
+# ---------- [1/3] Kettle ----------
 Write-Log ""
-Write-Log "[2/4] Exporting monitor data with Kettle ..."
+Write-Log "[1/3] Exporting monitor data with Kettle ..."
 $kettleOk = $false
 if (-not $kitchen -or -not (Test-Path -LiteralPath $kitchen -PathType Leaf)) {
     Write-Log "[ERROR] Kettle not found: $kitchen - set weekly.kitchen in config.json"
@@ -170,10 +180,10 @@ if (-not $kettleOk) {
     $failed += 'Kettle'
 }
 
-# ---------- [3/4] monitor_check ----------
+# ---------- [2/3] monitor_check ----------
 if ($kettleOk) {
     Write-Log ""
-    Write-Log "[3/4] Checking monitor data with monitor_check ..."
+    Write-Log "[2/3] Checking monitor data with monitor_check ..."
     $tool = Get-ToolCommand 'monitor_check' @((Join-Path $Base 'monitor_check.exe'))
     $code = 1
     if ($tool) {
@@ -187,9 +197,9 @@ if ($kettleOk) {
     }
 }
 
-# ---------- [4/4] fill_check ----------
+# ---------- [3/3] fill_check ----------
 Write-Log ""
-Write-Log "[4/4] Filling check sheet and tracking sheet..."
+Write-Log "[3/3] Filling check sheet and tracking sheet..."
 # When Kettle failed, --clear-monitor empties the monitor columns (CPU, Memory, ...)
 $fillArgs = @()
 if ($failed.Count -gt 0) { $fillArgs += '--clear-monitor' }

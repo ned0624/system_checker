@@ -1,6 +1,8 @@
 # Collect event log errors/warnings of a period (default: last 7 days) on THIS computer, one CSV:
 #   <OutDir>\yyyyMMdd_<computer name>.csv
-# Log file: <LogDir>\yyyyMMdd_<computer name>.log (date = end of the period, same as the CSV)
+# Log file: <LogDir>\yyyyMMdd_<computer name>.log (date = end of the period, same as the CSV;
+#   a period ending at 00:00 = the day before)
+# CSV columns: LevelDisplayName, Id, ProviderName, LogName, Message, TimeCreated, Count
 # Usage (run on each server): powershell -ExecutionPolicy Bypass -File EventLogCheck_Local.ps1 [-OutDir ...] [-LogDir ...] [-StartTime 2026-10-15] [-EndTime 2026-10-22] [-Days 7] [-ExcludeFile ...]
 # - OutDir can be a share (e.g. \\fileserver\SystemCheck\EventLog) to collect all servers' CSVs
 # - Only Critical/Error/Warning (Level 1-3), no Information; no CSV when none are left after exclusion
@@ -116,9 +118,12 @@ if ($start -ge $end) {
     Write-Host "[ERROR] StartTime ($($start.ToString('yyyy-MM-dd HH:mm'))) must be earlier than EndTime ($($end.ToString('yyyy-MM-dd HH:mm')))"
     exit 1
 }
-# CSV file date and {week} follow the END of the period (= today when EndTime is not set)
-$date    = $end.ToString('yyyyMMdd')
-$week    = Get-IsoWeek $end
+# CSV file date and {week} follow the END of the period (= today when EndTime is not set).
+# A period that ends at 00:00 belongs to the day before: run_weekly.ps1 -Mode daily collects
+# yesterday 00:00 ~ today 00:00, and that CSV is named with yesterday's date.
+$fileDay = if ($end.TimeOfDay.Ticks -eq 0) { $end.AddDays(-1) } else { $end }
+$date    = $fileDay.ToString('yyyyMMdd')
+$week    = Get-IsoWeek $fileDay
 $period  = "$($start.ToString('yyyy-MM-dd HH:mm')) ~ $($end.ToString('yyyy-MM-dd HH:mm')) (week $week)"
 
 # {week} / {yy} / {ww} in paths -> this week, e.g. ...\System Check\{week}\Reference\BOS -> ...\W2643\...
@@ -242,13 +247,14 @@ function Export-ServerEvents([string]$server, [string]$name) {
         [pscustomobject]@{
             LevelDisplayName = $levelNames[[int]$e.Level]
             Id               = $e.Id
+            ProviderName     = $e.ProviderName
             LogName          = $e.LogName
             Message          = $e.Message
             TimeCreated      = $e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
             Count            = $_.Count
             Level            = [int]$e.Level
         }
-    } | Sort-Object Level, Id | Select-Object LevelDisplayName, Id, LogName, Message, TimeCreated, Count)
+    } | Sort-Object Level, Id | Select-Object LevelDisplayName, Id, ProviderName, LogName, Message, TimeCreated, Count)
 
     # Nothing left after exclusion: no CSV, only a log line
     if ($rows.Count -eq 0) {

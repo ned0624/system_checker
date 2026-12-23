@@ -1,22 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-週檢小幫手：依 CSV 檢核結果填寫系統檢核表，並把 CSV 內容貼到問題追蹤表
+週檢小幫手：依每日撈取的 event log CSV 填寫系統檢核表，並把事件貼到問題追蹤表（每週執行一次）
 
 流程:
 1. 讀取「系統檢核問題追蹤.xlsx」的「可忽略事件ID」清單
-2. 讀取指定資料夾內的 CSV，檔名 = [日期_]伺服器名（例: 20261015_P3-WFA-AP01V.csv）
-   資料夾內有多個日期時，只處理日期最新的那一批
-   只讀「錯誤」「警告」（以及「重大」，算錯誤）的事件，「資訊」等其他等級全部略過
-3. 檢核表（BOS_SystemCheck.xlsx）：到第一欄找到同名伺服器那一列
-   - CSV 裡的 ID 全部都在可忽略清單 → 「警告」「錯誤」兩欄都寫 O
-   - 有 ID 不在清單 → 依 CSV 的等級欄位（警告/錯誤）在對應欄打 X，
-     另一欄若沒有問題則寫 O；不在清單的事件說明寫進「備註」
-4. 問題追蹤表（系統檢核問題追蹤.xlsx）：CSV 的錯誤/警告事件（含可忽略的事件）接在最後一筆資料下面
+2. 讀取每日 CSV（run_daily.bat 每天撈前一天，檔名 = 撈取那一天_伺服器名，例: 20261015_P3-WFA-AP01V.csv）
+   - 讀「填表日前 eventlog.days 天」（預設 7 天，不含填表日當天）的檔案，例: 12/23 填表 → 12/16 ~ 12/22
+   - 同一台伺服器多天合併：同一等級 + 事件 ID + 來源 + 記錄檔只留一筆，Count 加總、說明取最新那天的
+   - 只讀「錯誤」「警告」（以及「重大」，算錯誤）的事件，「資訊」等其他等級全部略過
+3. 檢核表：到第一欄找到同名伺服器那一列
+   - 事件 ID 全部都在可忽略清單 → 「警告」「錯誤」兩欄都寫 O
+   - 有 ID 不在清單 → 依等級在對應欄打 X，另一欄若沒有問題則寫 O；不在清單的事件寫進「備註」
+     （格式: [錯誤] 1801 (Microsoft-Windows-TPM-WMI) 說明）
+   - 每日 log 中有哪幾天沒撈到（撈取失敗、沒有完成的撈取紀錄）→ 沒問題的欄不能填 O，留空白，
+     備註寫「[事件] 未完整撈取：10/14 撈取失敗（RPC 伺服器無法使用。）；10/16 沒有撈取紀錄」；X 照填
+4. 問題追蹤表（系統檢核問題追蹤.xlsx）：合併後的錯誤/警告事件（含可忽略的事件）接在最後一筆資料下面
    依標題找欄位（工作表要先有標題列）：
    - Server Name：檔名中的伺服器名
-   - 周：依檔名日期算 ISO 週次，格式 W+年後兩碼+週次（20261015 → W2642）；檔名沒有日期時用今天
-   - 錯誤/警告、事件識別碼、記錄檔名稱、事件內容：依 track.columns 對應 CSV 欄位
-     （預設 LevelDisplayName / Id / LogName / Message）
+   - 周：填表日所在的 ISO 週，格式 W+年後兩碼+週次（2026-10-16 → W2642）
+   - 錯誤/警告、事件識別碼、記錄檔名稱、來源、事件內容：依 track.columns 對應 CSV 欄位
+     （預設 LevelDisplayName / Id / LogName / ProviderName / Message）；追蹤表沒有的標題（例: 來源）略過並提醒
    - 可忽略：填入 COUNTIF 公式，事件識別碼在「可忽略事件ID」清單就顯示 V
    - 可能造成的影響、Action 等其他欄不動
    - 同一台伺服器、同一週別的舊資料會先刪除再貼上，重跑不會重複
@@ -26,30 +29,32 @@
    - 每週產生完整檢核表到 check_sheet.output（路徑可用 {week}=W2642、{yy}=26、{ww}=42，資料夾會自動建立）
    - 當週檔已存在（重跑）就以它為底更新，保留手動填的內容；否則從範本產生
    - 有底色的格子（灰、黑、黃…）與合併儲存格不填
-   - 沒有本週 CSV 的伺服器，事件檢視器兩欄填 O O；防毒軟體欄全填 O
-   - 但每日 log（log_dir/yyyyMMdd.log）最後一次撈取記錄為 FAILED 的伺服器（例: RPC 連不上），
-     事件兩欄留空白、備註寫「[事件] 撈取失敗：原因」
+   - 這幾天都撈到、又沒有事件的伺服器，事件檢視器兩欄填 O O；防毒軟體欄填 O
+   - eventlog.server_list（撈取用的伺服器清單）有設定時：範本中不在清單的伺服器整列不動
+     （事件、防毒、連結、監控、備註都保持範本 / 當週檔原樣）；清單中的伺服器在檢核表找不到會提醒
+     （weekly.collector 是 EventLogCheck_Local.ps1 時不檢查清單與每日撈取紀錄；清單讀不到時提醒並全部照填）
    - 連結欄：有設定 check_sheet.link_target 時，每一列的超連結由程式產生
      （例: //server/share/System Check/{week}/Reference/BOS，可用 {week}/{yy}/{ww}/{host}）；
      link_text 設定顯示文字，null = 沿用範本原本文字並換週別（空白格顯示最後一層資料夾名稱）
      沒設定 link_target 時，只把範本既有連結的 W2640 → 本週 W2642、_W40 → _W42
-   - 只處理本週（或 --week 指定週）的 CSV，同一台有多次取最新日期
-   - eventlog.server_list（撈取用的伺服器清單）有設定時：範本中不在清單、又沒有 CSV 的伺服器沒撈過，
-     事件兩欄留空白、備註寫「[事件] 不在 server list，未撈取」；清單中的伺服器在檢核表找不到也會提醒
-     （weekly.collector 是 EventLogCheck_Local.ps1 時不檢查；清單讀不到時提醒並照舊填 O O）
 
 用法:
-    python fill_check.py [--week W2642] [--clear-monitor]
-    --clear-monitor：監控步驟（Kettle / monitor_check）失敗時由 run_weekly.bat 加上，範本打 O 的監控格子清空
+    python fill_check.py [--date 2026-10-16 | --week W2642] [--clear-monitor]
+    --date：當成在這一天填表（重跑過去某週用）；--week：那一週中與今天同一個星期幾；都沒給 = 今天
+    --clear-monitor：Kettle 失敗時由 run_weekly.bat 加上，範本打 O 的監控格子清空
     python fill_check.py <csv資料夾> <檢核表xlsx> <追蹤表xlsx>   （有給的參數會取代設定檔的路徑）
 
 設定檔: config.json，依序找本程式同資料夾、上一層（D:/SystemCheck/config.json，與 Kettle、monitor_check 共用）
-    paths.csv_dir                             要讀取的 CSV 資料夾（可用 {week}/{yy}/{ww}，例: .../System Check/{week}/Reference/BOS）
+    paths.csv_dir                             每日 CSV 資料夾（可用 {week}/{yy}/{ww}，例: .../System Check/{week}/Reference/BOS；
+                                              {week} = 撈取那一天所在的週，跨週時兩個資料夾都會讀）
+    eventlog.days                             每週填表讀幾天的每日 CSV（預設 7）
+    eventlog.server_list                      撈取用的伺服器清單（與 EventLogCheck.ps1 共用），不在清單的列不動
     paths.check_xlsx                          要填寫 O/X 的檢核表（BOS_SystemCheck.xlsx）
                                               路徑中可寫 {week}，會換成 CSV 的週別（例: BOS_..._{week}.xlsx → _W2642.xlsx）
     paths.track_xlsx                          問題追蹤表（系統檢核問題追蹤.xlsx），可忽略清單也從這裡讀
     ignore_list.sheet / id_column             可忽略事件ID 的工作表與欄位
     csv.id_column / level_column / desc_column  CSV 的 ID、警告/錯誤分類、說明欄位
+    csv.provider_column                       CSV 的事件來源欄位（預設 ProviderName，舊版 CSV 沒有也可以）
     check_sheet.sheet                         工作表名稱，null = 第一個工作表
     check_sheet.header_row                    標題列在第幾列
     check_sheet.warn/error/note_header        警告、錯誤、備註欄的標題
@@ -69,7 +74,6 @@
     monitor.x_over_minutes                    連續超過 spec 幾分鐘以上才填 X（預設 5）
     monitor.days / max_missing_minutes        資料量比 days 天（預設 7）少了 max_missing_minutes 分鐘以上（預設 1440 = 一天）
                                               → O/X 照填，備註寫「[監控] 資料量不足…」並提醒
-    eventlog.server_list                      撈取用的伺服器清單（與 EventLogCheck.ps1 共用），用來檢查檢核表的伺服器有沒有撈過
                                               只填範本中打 O 的格子：連續超過 spec ≥ 5 分鐘 → X，否則 O；打 O 但沒數據 → 空白；
                                               超標、持續上升、沒數據寫進備註（[監控] 開頭，重跑時先移除再寫）
     log_dir                                   log 資料夾，省略 = logs，可用 {week}/{yy}/{ww}（依日期命名，例: 20261016.log；同一天多次執行附加在同一檔）
@@ -84,7 +88,7 @@ import os
 import re
 import time
 import traceback
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import pandas as pd
 import openpyxl
 from openpyxl.cell.cell import MergedCell
@@ -150,6 +154,7 @@ IGNORE_COLUMN = _cfg["ignore_list"]["id_column"]
 CSV_ID_COLUMN    = _cfg["csv"]["id_column"]
 CSV_LEVEL_COLUMN = _cfg["csv"]["level_column"]
 CSV_DESC_COLUMN  = _cfg["csv"]["desc_column"]
+CSV_PROVIDER_COLUMN = _cfg["csv"].get("provider_column", "ProviderName")  # 事件來源（舊版 CSV 沒有這欄也可以）
 
 CHECK_SHEET  = _cfg["check_sheet"]["sheet"]
 HEADER_ROW   = _cfg["check_sheet"]["header_row"]
@@ -171,7 +176,7 @@ HOST_HEADER      = _cfg["track"]["host_header"]
 WEEK_HEADER      = _cfg["track"]["week_header"]
 TRACK_COLUMNS    = _cfg["track"].get("columns") or {
     "錯誤/警告": CSV_LEVEL_COLUMN, "事件識別碼": CSV_ID_COLUMN,
-    "記錄檔名稱": "LogName", "事件內容": CSV_DESC_COLUMN}
+    "記錄檔名稱": "LogName", "來源": CSV_PROVIDER_COLUMN, "事件內容": CSV_DESC_COLUMN}
 IGNORE_HEADER    = _cfg["track"].get("ignore_header", "可忽略")
 # 追蹤表中放事件 ID 的欄（可忽略公式用）
 TRACK_ID_HEADER  = next((h for h, c in TRACK_COLUMNS.items() if c == CSV_ID_COLUMN), None)
@@ -182,8 +187,10 @@ LOG_DIR = _path(_cfg.get("log_dir") or "logs")
 # 撈取用的伺服器清單（與 EventLogCheck.ps1 共用）：範本中不在清單的伺服器沒撈過，不能填 O O
 # 撈取腳本是 EventLogCheck_Local.ps1（只撈本機，不用清單）或沒設定時不檢查
 _collector = os.path.basename(str((_cfg.get("weekly") or {}).get("collector") or "EventLogCheck.ps1"))
-SERVER_LIST = (None if _collector.lower().startswith("eventlogcheck_local")
-               else _path((_cfg.get("eventlog") or {}).get("server_list")))
+IS_LOCAL_COLLECTOR = _collector.lower().startswith("eventlogcheck_local")
+SERVER_LIST = None if IS_LOCAL_COLLECTOR else _path((_cfg.get("eventlog") or {}).get("server_list"))
+# 每天撈一次 event log（run_daily.bat，檔名日期 = 撈取的那一天），每週填表時讀「填表日前 days 天」的每日 CSV
+EVENT_DAYS = int((_cfg.get("eventlog") or {}).get("days") or 7)
 
 # 監控數據（Kettle 匯出的每台主機 CSV）→ 檢核表 CPU/Memory/... 欄；沒有 monitor 設定就不做
 _mon = _cfg.get("monitor") or {}
@@ -374,23 +381,73 @@ def check_csv(df, ignore_ids):
             continue
         level = str(row[CSV_LEVEL_COLUMN]).strip() if pd.notna(row[CSV_LEVEL_COLUMN]) else ""
         desc = str(row[CSV_DESC_COLUMN]).strip() if pd.notna(row[CSV_DESC_COLUMN]) else ""
+        prov = row.get(CSV_PROVIDER_COLUMN)
+        prov = str(prov).strip() if prov is not None and pd.notna(prov) else ""
         if level_kind(level) == "error":
             has_error = True
         else:
             has_warn = True
-        key = (level, eid, desc)
+        key = (level, eid, prov, desc)
         if key not in seen:  # 同一事件重複出現只記一次
             seen.add(key)
-            notes.append(f"[{level}] {eid} {desc}".strip())
+            notes.append(f"[{level}] {eid}" + (f" ({prov})" if prov else "") + f" {desc}".rstrip())
     return has_warn, has_error, "\n".join(notes)
 
 
-def write_check_row(ws, cols, r, has_warn, has_error, note):
-    """把 check_csv 的結果寫進檢核表一列（有底色的格子不寫）"""
-    set_cell(ws, r, cols[WARN_HEADER], "X" if has_warn else "O")
-    set_cell(ws, r, cols[ERROR_HEADER], "X" if has_error else "O")
-    if set_cell(ws, r, cols[NOTE_HEADER], note or None) and note:
+def merge_events(dfs):
+    """同一台伺服器多天的 CSV 合併成一份：同一等級 + 事件 ID + 來源 + 記錄檔只留一列，
+    Count 加總、TimeCreated 取最新、說明取最新那天的"""
+    dfs = [d for d in dfs if len(d)]
+    if not dfs:
+        return pd.DataFrame(columns=[CSV_LEVEL_COLUMN, CSV_ID_COLUMN, CSV_DESC_COLUMN])
+    df = pd.concat(dfs, ignore_index=True)
+    if len(dfs) == 1:
+        return df
+    keys = [c for c in (CSV_LEVEL_COLUMN, CSV_ID_COLUMN, CSV_PROVIDER_COLUMN, "LogName") if c in df.columns]
+    order = "TimeCreated" if "TimeCreated" in df.columns else None
+    rows, index = [], {}
+    for _, row in df.iterrows():
+        k = tuple("" if pd.isna(row[c]) else str(row[c]).strip() for c in keys)
+        cnt = pd.to_numeric(row.get("Count"), errors="coerce") if "Count" in df.columns else 1
+        cnt = 1 if pd.isna(cnt) else int(cnt)
+        if k not in index:
+            index[k] = len(rows)
+            rows.append(dict(row) | ({"Count": cnt} if "Count" in df.columns else {}))
+            continue
+        cur = rows[index[k]]
+        newer = order and str(row[order] if pd.notna(row[order]) else "") > str(cur[order] if pd.notna(cur[order]) else "")
+        if newer:
+            total = cur.get("Count", 0)
+            rows[index[k]] = cur = dict(row)
+            if "Count" in df.columns:
+                cur["Count"] = total
+        if "Count" in df.columns:
+            cur["Count"] += cnt
+    out = pd.DataFrame(rows, columns=df.columns)
+    if "Count" in out.columns:
+        out["Count"] = out["Count"].astype(str)
+    return out
+
+
+def write_check_row(ws, cols, r, has_warn, has_error, note, gaps=None):
+    """把事件結果寫進檢核表一列（有底色的格子不寫）
+    gaps = [(日期, 原因)]：有幾天沒撈到（撈取失敗 / 沒有撈取紀錄）→ 沒問題的欄不能填 O，留空白，備註寫哪幾天"""
+    set_cell(ws, r, cols[WARN_HEADER], "X" if has_warn else (None if gaps else "O"))
+    set_cell(ws, r, cols[ERROR_HEADER], "X" if has_error else (None if gaps else "O"))
+    lines = [note] if note else []
+    if gaps:
+        lines.append(gap_note(gaps))
+    text = "\n".join(lines)
+    if set_cell(ws, r, cols[NOTE_HEADER], text or None) and text:
         ws.cell(row=r, column=cols[NOTE_HEADER]).alignment = openpyxl.styles.Alignment(wrap_text=True, vertical="top")
+
+
+def gap_note(gaps):
+    """[(日期, 原因)] → 「[事件] 未完整撈取：10/14、10/15 撈取失敗（RPC…）；10/16 沒有撈取紀錄」"""
+    by_reason = {}
+    for d, why in sorted(gaps):
+        by_reason.setdefault(why, []).append(f"{d:%m/%d}")
+    return f"{EVENT_NOTE} 未完整撈取：" + "；".join(f"{'、'.join(ds)} {why}" for why, ds in by_reason.items())
 
 
 HOSTNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -419,103 +476,104 @@ def set_link(cell, host, week):
                          underline="single", color="FF0563C1")
 
 
-def finalize_weekly_sheet(ws, cols, host_rows, filled_rows, week, failed=None, listed=None):
-    """範本模式：沒有本週 CSV 的伺服器填 O O、防毒填 O、連結改成本週
-    failed = {伺服器(大寫): 原因}：log 記錄撈取失敗的伺服器，事件兩欄留空白、備註寫原因（不填 O O）
-    listed = {伺服器(大寫)}：server list；不在清單又沒有 CSV 的伺服器沒撈過，事件兩欄留空白、備註說明
-    回傳 (沒有 CSV 而填 O O 的伺服器, 撈取失敗而留空白的伺服器, 不在 server list 而留空白的伺服器)"""
-    no_csv, failed_rows, unlisted = [], [], []
-    failed = failed or {}
+def finalize_row(ws, cols, r, host, week):
+    """範本模式：防毒填 O、連結改成本週"""
+    if ANTIVIRUS_HEADER:
+        set_cell(ws, r, cols[ANTIVIRUS_HEADER], "O")
+    if LINK_HEADER:
+        cell = ws.cell(row=r, column=cols[LINK_HEADER])
+        if is_shaded(cell):
+            return
+        if LINK_TARGET:
+            set_link(cell, host, week)
+            return
+        if isinstance(cell.value, str):
+            cell.value = update_week_tokens(cell.value, week)
+        if cell.hyperlink is not None:
+            if cell.hyperlink.target:
+                cell.hyperlink.target = update_week_tokens(cell.hyperlink.target, week)
+            if cell.hyperlink.display:
+                cell.hyperlink.display = update_week_tokens(cell.hyperlink.display, week)
 
-    def leave_blank(r, note):
-        set_cell(ws, r, cols[WARN_HEADER], None)
-        set_cell(ws, r, cols[ERROR_HEADER], None)
-        if set_cell(ws, r, cols[NOTE_HEADER], note):
-            ws.cell(row=r, column=cols[NOTE_HEADER]).alignment = openpyxl.styles.Alignment(wrap_text=True, vertical="top")
-
-    for name, r in sorted(host_rows.items(), key=lambda x: x[1]):
-        host = str(ws.cell(row=r, column=1).value).strip()
-        if not HOSTNAME_RE.match(host):
-            continue  # 分隔列等非伺服器名稱
-        # 事件兩欄都有底色 = 這台不檢查事件，不寫撈取失敗 / 不在清單的備註
-        events_checked = not all(is_shaded(ws.cell(row=r, column=cols[h])) for h in (WARN_HEADER, ERROR_HEADER))
-        if r not in filled_rows and not events_checked:
-            pass
-        elif r not in filled_rows and host.upper() in failed:
-            leave_blank(r, f"{EVENT_NOTE} 撈取失敗：{failed[host.upper()]}")
-            failed_rows.append(host)
-        elif r not in filled_rows and listed is not None and host.upper() not in listed:
-            leave_blank(r, f"{EVENT_NOTE} 不在 server list，未撈取")
-            unlisted.append(host)
-        elif r not in filled_rows:
-            wrote = set_cell(ws, r, cols[WARN_HEADER], "O")
-            wrote = set_cell(ws, r, cols[ERROR_HEADER], "O") or wrote
-            if wrote:
-                set_cell(ws, r, cols[NOTE_HEADER], None)
-                no_csv.append(host)
-        if ANTIVIRUS_HEADER:
-            set_cell(ws, r, cols[ANTIVIRUS_HEADER], "O")
-        if LINK_HEADER:
-            cell = ws.cell(row=r, column=cols[LINK_HEADER])
-            if is_shaded(cell):
-                continue
-            if LINK_TARGET:
-                set_link(cell, host, week)
-                continue
-            if isinstance(cell.value, str):
-                cell.value = update_week_tokens(cell.value, week)
-            if cell.hyperlink is not None:
-                if cell.hyperlink.target:
-                    cell.hyperlink.target = update_week_tokens(cell.hyperlink.target, week)
-                if cell.hyperlink.display:
-                    cell.hyperlink.display = update_week_tokens(cell.hyperlink.display, week)
-    return no_csv, failed_rows, unlisted
-
-
-# ---------- 撈取失敗（讀每日 log）----------
 
 EVENT_NOTE = "[事件]"
 FAIL_LINE = re.compile(r"^\s*FAILED:\s*(\S+)")
 FAIL_REASON = re.compile(r"^\s*\[ERROR\]\s+(\S+)\s+(cannot list event logs: .*|cannot write CSV.*)$")
+RUN_START = re.compile(r"^===== EventLogCheck start (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) =====")
+RUN_PERIOD = re.compile(r"^Period\s*:\s*(\d{4}-\d\d-\d\d \d\d:\d\d) ~ (\d{4}-\d\d-\d\d \d\d:\d\d)")
+NO_RUN = "沒有撈取紀錄"
 
 
-def collect_failures(week):
-    """本週的每日 log（log_dir 下 yyyyMMdd.log，取週內最新一天）中最後一次 EventLogCheck 撈取失敗的伺服器
-    → ({伺服器(大寫): 原因}, log 路徑)；找不到 log 回傳 ({}, None)"""
-    log_dir = week_path(LOG_DIR, week)
-    days = []
-    for p in glob.glob(os.path.join(log_dir, "*.log")):
-        m = re.fullmatch(r"(\d{8})\.log", os.path.basename(p))
-        if m:
-            try:
-                d = datetime.strptime(m.group(1), "%Y%m%d").date()
-            except ValueError:
-                continue
-            if week_label(d) == week:
-                days.append((d, p))
-    if not days:
-        return {}, None
-    path = max(days)[1]
-    try:
-        text = open(path, encoding="utf-8-sig", errors="replace").read()
-    except OSError:
-        return {}, None
-    start = text.rfind("===== EventLogCheck start")
-    if start < 0:
-        return {}, path
-    reasons, failed = {}, {}
-    for line in text[start:].splitlines():
-        m = FAIL_REASON.match(line)
-        if m:
-            msg = m.group(2)
-            reasons[m.group(1).upper()] = msg.split(": ", 1)[1].strip() if ": " in msg else msg.strip()
+def collect_coverage(days):
+    """每日 log 中 EventLogCheck 的執行紀錄 → 每一天的撈取結果
+    回傳 ({日期: None（沒有完成的撈取）或 {伺服器(大寫): 失敗原因}}, 讀過的 log 檔)
+    - 一次執行 = "EventLogCheck start" 到 "EventLogCheck done/FAILED"；沒有結束行的（中斷、設定錯誤）不算
+    - 執行的 Period 完整涵蓋那一天（00:00 ~ 隔天 00:00）才算撈過那一天；同一天撈過多次以最後一次為準"""
+    first, last = min(days), max(days)
+    folders = {week_path(LOG_DIR, week_label(first + timedelta(days=i))) for i in range((last - first).days + 2)}
+    paths = []
+    for folder in sorted(folders):
+        for p in glob.glob(os.path.join(folder, "*.log")):
+            m = re.fullmatch(r"(\d{8})\.log", os.path.basename(p))
+            if m:
+                try:
+                    d = datetime.strptime(m.group(1), "%Y%m%d").date()
+                except ValueError:
+                    continue
+                if d >= first:   # 撈取在隔天（或之後補撈）執行，log 日期 ≥ 第一天
+                    paths.append(p)
+    runs = []   # (開始時間, 期間起, 期間迄, {伺服器: 原因})
+    for path in sorted(paths):
+        try:
+            lines = open(path, encoding="utf-8-sig", errors="replace").read().splitlines()
+        except OSError:
             continue
-        m = FAIL_LINE.match(line)
-        if m:
-            failed[m.group(1).upper()] = None
-        if line.startswith("===== EventLogCheck ") and "start" not in line:
-            break   # 這次撈取結束
-    return {h: reasons.get(h) or "見 log" for h in failed}, path
+        cur = None
+        for line in lines:
+            m = RUN_START.match(line)
+            if m:
+                cur = {"start": datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"), "period": None,
+                       "reasons": {}, "failed": set()}
+                continue
+            if cur is None:
+                continue
+            m = RUN_PERIOD.match(line)
+            if m:
+                cur["period"] = tuple(datetime.strptime(x, "%Y-%m-%d %H:%M") for x in m.groups())
+                continue
+            m = FAIL_REASON.match(line)
+            if m:
+                msg = m.group(2)
+                cur["reasons"][m.group(1).upper()] = msg.split(": ", 1)[1].strip() if ": " in msg else msg.strip()
+                continue
+            m = FAIL_LINE.match(line)
+            if m:
+                cur["failed"].add(m.group(1).upper())
+                continue
+            if line.startswith("===== EventLogCheck ") and "start" not in line:   # 這次撈取結束
+                if cur["period"]:
+                    runs.append((cur["start"], *cur["period"],
+                                 {h: cur["reasons"].get(h) or "見 log" for h in cur["failed"]}))
+                cur = None
+    status = {}
+    for d in days:
+        d0 = datetime(d.year, d.month, d.day)
+        cover = [r for r in runs if r[1] <= d0 and r[2] >= d0 + timedelta(days=1)]
+        status[d] = max(cover, key=lambda r: r[0])[3] if cover else None
+    return status, paths
+
+
+def host_gaps(host, coverage):
+    """這台伺服器沒撈到的日子 → [(日期, 原因)]；coverage 為 None（不檢查）時回傳 []"""
+    if coverage is None:
+        return []
+    gaps = []
+    for d, failed in coverage.items():
+        if failed is None:
+            gaps.append((d, NO_RUN))
+        elif host.upper() in failed:
+            gaps.append((d, f"撈取失敗（{failed[host.upper()]}）"))
+    return gaps
 
 
 # ---------- 監控數據 ----------
@@ -596,12 +654,12 @@ def plan_monitor(week, marks, problems):
     return plan
 
 
-def write_monitor(ws, host_rows, plan, note_col):
-    """把 plan_monitor 的結果寫進檢核表；備註先移除舊的 [監控] 行再附加"""
+def write_monitor(ws, host_rows, plan, note_col, skip=()):
+    """把 plan_monitor 的結果寫進檢核表；備註先移除舊的 [監控] 行再附加；skip = 不動的伺服器（不在 server list）"""
     cols = monitor_columns(ws)
     for host, (values, notes) in plan.items():
         r = host_rows.get(host)
-        if r is None:
+        if r is None or host in skip:
             continue
         for head, v in values.items():
             if head in cols:
@@ -642,16 +700,18 @@ def get_track_sheet(wb):
 
 
 def track_columns(ws):
-    """依標題找出追蹤表各欄欄號：伺服器、週別、CSV 對應欄、可忽略欄（可省略）"""
+    """依標題找出追蹤表各欄欄號：伺服器、週別、事件識別碼必須有；其他 CSV 對應欄（例: 來源）沒有就略過並提醒；
+    可忽略欄（可省略）。回傳 (欄號, 可忽略欄, 略過的標題)"""
     headers = {re.sub(r"\s+", "", str(c.value)): c.column
                for c in ws[TRACK_HEADER_ROW] if c.value is not None}
-    need = [HOST_HEADER, WEEK_HEADER] + list(TRACK_COLUMNS)
+    need = [HOST_HEADER, WEEK_HEADER] + ([TRACK_ID_HEADER] if TRACK_ID_HEADER else [])
     missing = [h for h in need if re.sub(r"\s+", "", h) not in headers]
     if missing:
         raise KeyError(f"Tracking sheet: headers {missing} not found, headers: {list(headers)}")
-    cols = {h: headers[re.sub(r"\s+", "", h)] for h in need}
+    cols = {h: headers[re.sub(r"\s+", "", h)] for h in need + list(TRACK_COLUMNS) if re.sub(r"\s+", "", h) in headers}
+    absent = [h for h in TRACK_COLUMNS if h not in cols]
     ignore_col = headers.get(re.sub(r"\s+", "", IGNORE_HEADER)) if IGNORE_HEADER else None
-    return cols, ignore_col
+    return cols, ignore_col, absent
 
 
 def delete_existing(ws, cols, host, week):
@@ -689,6 +749,8 @@ def paste_csv(ws, cols, df, host, week):
         ws.cell(row=r, column=cols[HOST_HEADER]).value = host
         ws.cell(row=r, column=cols[WEEK_HEADER]).value = week
         for header, csv_col in TRACK_COLUMNS.items():
+            if header not in cols:
+                continue   # 追蹤表沒有這個標題
             ws.cell(row=r, column=cols[header]).value = cell_value(row[csv_col]) if csv_col in df.columns else None
         r += 1
     print(f"  Tracking sheet: {week} pasted {len(df)} rows" + (f" (replaced {removed} old rows)" if removed else ""))
@@ -803,51 +865,91 @@ class _Locked(Exception):
     pass
 
 
+def anchor_date(argv, today=None):
+    """--date 2026-10-16 / --week W2642 → 填表日（基準日）；有錯回傳 (None, 錯誤訊息)
+    --week 沒給 --date 時取那一週中與今天同一個星期幾的日子；都沒給 = 今天"""
+    today = today or date.today()
+    if "--date" in argv:
+        k = argv.index("--date")
+        v = argv[k + 1] if k + 1 < len(argv) else ""
+        for fmt in ("%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(v, fmt).date(), None
+            except ValueError:
+                pass
+        return None, f"--date must look like 2026-10-16, got '{v}'"
+    if "--week" in argv:
+        k = argv.index("--week")
+        v = argv[k + 1].upper() if k + 1 < len(argv) else ""
+        if not re.fullmatch(r"W\d{4}", v):
+            return None, f"--week must look like W2642, got '{v}'"
+        try:
+            return date.fromisocalendar(2000 + int(v[1:3]), int(v[3:5]), today.isoweekday()), None
+        except ValueError:
+            return None, f"--week {v} is not a valid ISO week"
+    return today, None
+
+
 def parse_args(argv):
-    """[--week W2642] [--clear-monitor] [csv資料夾] [檢核表xlsx] [追蹤表xlsx] → (args, week, clear_monitor)"""
-    args, week = list(argv), None
-    clear = "--clear-monitor" in args  # run_weekly.bat：Kettle 或 monitor_check 失敗時加上，監控欄清空
+    """[--date 2026-10-16 | --week W2642] [--clear-monitor] [csv資料夾] [檢核表xlsx] [追蹤表xlsx]
+    → (args, 基準日, clear_monitor)"""
+    args = list(argv)
+    clear = "--clear-monitor" in args  # run_weekly.bat：Kettle 失敗時加上，監控欄清空
     if clear:
         args.remove("--clear-monitor")
-    if "--week" in args:
-        k = args.index("--week")
-        week = args[k + 1].upper() if k + 1 < len(args) else ""
-        del args[k:k + 2]
-        if not re.fullmatch(r"W\d{4}", week):
-            print(f"[ERROR] --week must look like W2642, got '{week}'")
-            sys.exit(1)
-    return args, week, clear
+    anchor, err = anchor_date(args)
+    if err:
+        print(f"[ERROR] {err}")
+        sys.exit(1)
+    for opt in ("--date", "--week"):
+        if opt in args:
+            k = args.index(opt)
+            del args[k:k + 2]
+    return args, anchor, clear
+
+
+def collect_csv_files(csv_setting, days):
+    """days 這幾天的每日 CSV → ({伺服器(大寫): [(日期, 路徑)]}, 讀過的資料夾, 不存在的資料夾, 略過的檔數)
+    csv_dir 可用 {week}：每一天到它所在週的資料夾找"""
+    folders = sorted({week_path(csv_setting, week_label(d)) for d in days})
+    found, missing_dirs, skipped = {}, [], 0
+    for folder in folders:
+        if not os.path.isdir(folder):
+            missing_dirs.append(folder)
+            continue
+        # monitor_check 的報表（report_dir 與 csv_dir 設成同一個資料夾時）不是事件 CSV
+        for p in sorted(glob.glob(os.path.join(folder, "*.csv"))):
+            if p.lower().endswith("_monitor_report.csv"):
+                continue
+            host, d = parse_filename(p)
+            if d in days:
+                found.setdefault(host.upper(), []).append((d, p))
+            else:
+                skipped += 1
+    return found, [f for f in folders if f not in missing_dirs], missing_dirs, skipped
 
 
 def main():
-    args, week, clear = parse_args(sys.argv[1:])
+    args, anchor, clear = parse_args(sys.argv[1:])
     csv_dir = args[0] if len(args) > 0 else CSV_DIR
     check_xlsx = args[1] if len(args) > 1 else CHECK_XLSX
     track_xlsx = args[2] if len(args) > 2 else TRACK_XLSX
     template_mode = bool(TEMPLATE_XLSX)
-    # 目標週：預設今天所在的 ISO 週；只處理這一週的 CSV，不會誤用上週的
-    week = week or week_label(date.today())
+    # 報表週別 = 填表日所在的 ISO 週；事件 = 填表日前 EVENT_DAYS 天的每日 CSV（不含填表日當天）
+    week = week_label(anchor)
+    days = [anchor - timedelta(days=i) for i in range(EVENT_DAYS, 0, -1)]
+    span = f"{days[0]:%Y-%m-%d} ~ {days[-1]:%Y-%m-%d}"
 
-    csv_setting, csv_dir = csv_dir, week_path(csv_dir, week)  # csv_dir 也可用 {week}/{yy}/{ww}
-    if not os.path.isdir(csv_dir):
-        print(f"[ERROR] CSV folder not found: {csv_dir}")
-        if csv_setting != csv_dir:
-            print(f"        (paths.csv_dir in config.json = {csv_setting}, week {week})")
-        else:
-            print("        (check paths.csv_dir in config.json)")
+    found, dirs, missing_dirs, other = collect_csv_files(csv_dir, set(days))
+    if not dirs:
+        print(f"[ERROR] CSV folder not found: {', '.join(missing_dirs)}")
+        print(f"        (paths.csv_dir in config.json = {csv_dir}, events of {span})")
         sys.exit(1)
-    # monitor_check 的報表（report_dir 與 csv_dir 設成同一個資料夾時）不是事件 CSV
-    all_csv = sorted(p for p in glob.glob(os.path.join(csv_dir, "*.csv")) if not p.lower().endswith("_monitor_report.csv"))
-    latest = {}  # 伺服器 → (日期, 路徑)；同一週有多次時取最新日期
-    for p in all_csv:
-        host, d = parse_filename(p)
-        if week_label(d) == week and (host.upper() not in latest or d > latest[host.upper()][0]):
-            latest[host.upper()] = (d, p)
-    csv_files = sorted(p for _, p in latest.values())
-    other = len(all_csv) - len(csv_files)
-    print(f"Week {week}: {len(csv_files)} CSV files" + (f", skipped {other} files of other weeks/older runs" if other else ""))
-    if not csv_files and not template_mode:
-        print(f"No CSV files for {week} in {csv_dir}")
+    n_files = sum(len(v) for v in found.values())
+    print(f"Week {week}: event CSVs of {span} ({EVENT_DAYS} days): {n_files} files, {len(found)} servers"
+          + (f", skipped {other} files of other days" if other else ""))
+    if not found and not template_mode:
+        print(f"No CSV files of {span} in {', '.join(dirs)}")
         return
 
     track_xlsx = week_path(track_xlsx, week)
@@ -864,7 +966,10 @@ def main():
         if not os.path.isfile(p):
             print(f"[ERROR] {label} not found: {p} (check {key} in config.json)")
             sys.exit(1)
-    print(f"CSV folder   : {csv_dir}")
+    for d_ in dirs:
+        print(f"CSV folder   : {d_}")
+    for d_ in missing_dirs:
+        print(f"CSV folder   : {d_}  (not found)")
     if template_mode:
         print(f"Check sheet  : {check_src}" + ("  (existing file of this week)" if check_src == check_output else "  (template)"))
         print(f"Output       : {check_output}")
@@ -875,25 +980,33 @@ def main():
     ignore_ids = load_ignore_ids(track_xlsx)
     print(f"Ignorable event IDs: {len(ignore_ids)}")
 
-    # ---- 1. 先讀 CSV、算出結果（不碰 Excel）----
-    problems = []  # (檔名, 狀況) 最後彙總
-    results = []   # dict(host, week, fname, df, check=(有警告, 有錯誤, 備註) 或 None)
-    for path in csv_files:
-        host, d = parse_filename(path)
-        fname = os.path.basename(path)
-        print(host)
-        try:
-            df, skipped, unknown = keep_warn_error(read_csv_any(path))
-        except Exception as e:
-            print(f"  [ERROR] {e}")
-            problems.append((fname, f"ERROR: cannot read CSV, skipped ({e})"))
+    # ---- 1. 先讀 CSV（每台伺服器多天合併）、算出結果（不碰 Excel）----
+    problems = []  # (檔名或伺服器, 狀況) 最後彙總
+    results = []   # dict(host, fnames, df, check=(有警告, 有錯誤, 備註) 或 None)
+    for key in sorted(found):
+        files = sorted(found[key])
+        host = parse_filename(files[-1][1])[0]
+        fnames = [os.path.basename(p) for _, p in files]
+        print(f"{host}  ({len(files)} days: {', '.join(f'{d:%m/%d}' for d, _ in files)})")
+        dfs = []
+        for d, path in files:
+            fname = os.path.basename(path)
+            try:
+                df, skipped, unknown = keep_warn_error(read_csv_any(path))
+            except Exception as e:
+                print(f"  [ERROR] {fname}: {e}")
+                problems.append((fname, f"ERROR: cannot read CSV, skipped ({e})"))
+                continue
+            if unknown:
+                msg = (f"unknown level values {unknown} were skipped - the CSV may be garbled "
+                       f"(re-collect with the latest EventLogCheck.ps1)")
+                print(f"  [WARN] {fname}: {msg}")
+                problems.append((fname, f"WARN: {msg}"))
+            dfs.append(df)
+        if not dfs:
             continue
-        print(f"  Errors/warnings: {len(df)}" + (f", skipped {skipped} information/other rows" if skipped else ""))
-        if unknown:
-            msg = (f"unknown level values {unknown} were skipped - the CSV may be garbled "
-                   f"(re-collect with the latest EventLogCheck.ps1)")
-            print(f"  [WARN] {msg}")
-            problems.append((fname, f"WARN: {msg}"))
+        df = merge_events(dfs)
+        print(f"  Errors/warnings: {len(df)} event types")
         try:
             check = check_csv(df, ignore_ids)
             has_warn, has_error, note = check
@@ -902,17 +1015,27 @@ def main():
         except Exception as e:
             check = None
             print(f"  [ERROR] Check sheet: {e}")
-            problems.append((fname, f"ERROR: O/X not filled ({e})"))
-        results.append(dict(host=host, week=week_label(d), fname=fname, df=df, check=check))
+            problems.append((host, f"ERROR: O/X not filled ({e})"))
+        results.append(dict(host=host, fnames=fnames, df=df, check=check))
+    by_host = {r["host"].upper(): r for r in results}
 
-    # ---- 1a. 撈取失敗的伺服器（每日 log）：沒有 CSV 也不能當成沒事件填 O O ----
-    failed_hosts, fail_log = collect_failures(week)
-    if failed_hosts:
-        print(f"\nEvent log collection failed (from {fail_log}):")
-        for h, why in failed_hosts.items():
-            print(f"  {h}: {why}")
+    # ---- 1a. 每一天有沒有撈到（每日 log）：沒撈到的日子不能當成沒事件填 O ----
+    coverage = None
+    if IS_LOCAL_COLLECTOR:
+        print("\nCollector is EventLogCheck_Local.ps1 - daily collection is not checked against the log")
+    else:
+        coverage, log_files = collect_coverage(days)
+        print(f"\nEvent log collection per day (from {len(log_files)} log files in {LOG_DIR}):")
+        for d, failed in coverage.items():
+            if failed is None:
+                print(f"  {d:%Y-%m-%d}: [WARN] no completed EventLogCheck run for this day")
+                problems.append((f"{d:%Y-%m-%d}", "WARN: event logs of this day were not collected "
+                                 "(run_daily.bat did not run or did not finish), event columns not filled with O"))
+            else:
+                print(f"  {d:%Y-%m-%d}: OK" + (f", failed: {', '.join(f'{h} ({w})' for h, w in sorted(failed.items()))}"
+                                              if failed else ""))
 
-    # ---- 1a'. server list：範本中不在清單的伺服器沒撈過；清單中的伺服器檢核表找不到也要提醒 ----
+    # ---- 1a'. server list：不在清單的伺服器整列不動；清單中的伺服器檢核表找不到要提醒 ----
     listed, list_warn = load_server_list(week)
     if list_warn:
         print(f"\n[WARN] {list_warn}")
@@ -940,42 +1063,53 @@ def main():
         ws = wb[CHECK_SHEET] if CHECK_SHEET else wb.worksheets[0]
         cols = find_columns(ws, (ANTIVIRUS_HEADER, LINK_HEADER) if template_mode else ())
         host_rows = find_host_rows(ws)
-        filled_rows = set()
-        missing = []
-        for res in results:
-            r = host_rows.get(res["host"].upper())
-            if r is None:
-                missing.append(res["fname"])
-            elif res["check"] is not None:
-                write_check_row(ws, cols, r, *res["check"])
-                filled_rows.add(r)
-        build_check.missing = missing
+        unlisted, gap_rows, o_rows = [], [], []
+        for key, r in sorted(host_rows.items(), key=lambda x: x[1]):
+            host = str(ws.cell(row=r, column=1).value).strip()
+            if not HOSTNAME_RE.match(host):
+                continue  # 分隔列等非伺服器名稱
+            if listed is not None and key not in listed:
+                unlisted.append(host)   # 不在 server list：整列不動（事件、防毒、連結、監控）
+                continue
+            res = by_host.get(key)
+            if res is None and not template_mode:
+                continue   # 直接更新檢核表時只填有 CSV 的伺服器
+            if res is not None and res["check"] is None:
+                continue   # CSV 讀不到或欄位不對，已列在彙總
+            # 事件兩欄都有底色 = 這台不檢查事件
+            if not all(is_shaded(ws.cell(row=r, column=cols[h])) for h in (WARN_HEADER, ERROR_HEADER)):
+                gaps = host_gaps(host, coverage)
+                has_warn, has_error, note = res["check"] if res else (False, False, "")
+                write_check_row(ws, cols, r, has_warn, has_error, note, gaps)
+                if gaps:
+                    gap_rows.append((host, gaps))
+                elif not res:
+                    o_rows.append(host)
+            if template_mode:
+                finalize_row(ws, cols, r, host, week)
+        build_check.missing = [r for k, r in by_host.items() if k not in host_rows]
         build_check.not_in_sheet = sorted(h for h in (listed or ()) if h not in host_rows)
+        build_check.unlisted = unlisted
+        build_check.gap_rows = gap_rows
         if template_mode:
-            no_csv, failed_rows, unlisted = finalize_weekly_sheet(ws, cols, host_rows, filled_rows, week,
-                                                                  failed_hosts, listed)
             print(f"Check sheet: antivirus = O, links updated to {week}")
-            if no_csv:
-                print(f"Servers without a {week} CSV, event columns set to O O: {', '.join(no_csv)}")
-            if failed_rows:
-                print(f"Servers whose event log collection failed, event columns left blank: {', '.join(failed_rows)}")
-            if unlisted:
-                print(f"Servers not in the server list (never collected), event columns left blank: {', '.join(unlisted)}")
-            build_check.failed_rows = failed_rows
-            build_check.unlisted = unlisted
+            if o_rows:
+                print(f"Servers without events in {span}, event columns set to O O: {', '.join(o_rows)}")
+        if gap_rows:
+            print(f"Servers not collected on some days, O left blank: {', '.join(h for h, _ in gap_rows)}")
+        if unlisted:
+            print(f"Servers not in the server list, rows left unchanged: {', '.join(unlisted)}")
         if monitor is not None:
-            write_monitor(ws, host_rows, monitor, cols[NOTE_HEADER])
+            write_monitor(ws, host_rows, monitor, cols[NOTE_HEADER], {h.upper() for h in unlisted})
         return wb
 
     check_ok = write_when_free("Check sheet", check_output, build_check)
-    for fname in getattr(build_check, "missing", []):
-        print(f"  [SKIP] {fname}: server not found in first column of check sheet")
-        problems.append((fname, "SKIP: server not in check sheet, O/X not filled (tracking sheet still pasted)"))
-    for h in getattr(build_check, "failed_rows", []):
-        problems.append((h, f"WARN: event log collection failed ({failed_hosts[h.upper()]}), event columns left blank"))
-    for h in getattr(build_check, "unlisted", []):
-        problems.append((h, "WARN: in check sheet but not in server list (never collected), event columns left blank"))
-    skipped = {r["host"].upper() for r in results if r["fname"] in getattr(build_check, "missing", [])}
+    for res in getattr(build_check, "missing", []):
+        print(f"  [SKIP] {res['host']}: server not found in first column of check sheet")
+        problems.append((res["host"], "SKIP: server not in check sheet, O/X not filled (tracking sheet still pasted)"))
+    for h, gaps in getattr(build_check, "gap_rows", []):
+        problems.append((h, "WARN: " + gap_note(gaps).replace(EVENT_NOTE + " ", "") + "，O 留空白"))
+    skipped = {r["host"].upper() for r in getattr(build_check, "missing", [])}
     for h in getattr(build_check, "not_in_sheet", []):
         if h not in skipped:   # 有 CSV 的已在上面 [SKIP] 提醒
             print(f"  [WARN] {h}: in server list but not found in first column of check sheet")
@@ -985,17 +1119,22 @@ def main():
     def build_track():
         wb = openpyxl.load_workbook(track_xlsx)
         ws = get_track_sheet(wb)
-        tcols, ignore_col = track_columns(ws)
+        tcols, ignore_col, absent = track_columns(ws)
+        if absent:
+            print(f"[WARN] Tracking sheet has no column {absent}, not pasted (add the header to paste them)")
+            build_track.absent = absent
         for res in results:
             print(res["host"])
-            paste_csv(ws, tcols, res["df"], res["host"], res["week"])
+            paste_csv(ws, tcols, res["df"], res["host"], week)
         if TRACK_ID_HEADER:
             fill_ignore_marks(ws, tcols, ignore_col, ignore_ids)
         return wb
 
     track_ok = write_when_free("Tracking file", track_output, build_track)
+    if getattr(build_track, "absent", None):
+        problems.append(("tracking file", f"WARN: no column {build_track.absent} in the tracking sheet, not pasted"))
 
-    print(f"\n===== Done: {len(csv_files)} CSV files, {len(problems)} with problems =====")
+    print(f"\n===== Done: {n_files} CSV files of {len(results)} servers ({span}), {len(problems)} with problems =====")
     for fname, msg in problems:
         print(f"  {fname}: {msg}")
     if not (check_ok and track_ok):
@@ -1028,10 +1167,8 @@ class _Tee:
 def run():
     """執行 main，畫面輸出全部寫進 log；未預期的錯誤只在畫面顯示一行，完整錯誤內容記在 log"""
     # log_dir 也可用 {week}/{yy}/{ww}；週別同 main（--week 或今天），格式錯誤時先用今天，由 main 報錯
-    argv = sys.argv[1:]
-    k = argv.index("--week") + 1 if "--week" in argv else 0
-    week = argv[k].upper() if 0 < k < len(argv) else ""
-    log_dir = week_path(LOG_DIR, week if re.fullmatch(r"W\d{4}", week) else week_label(date.today()))
+    anchor, _ = anchor_date(sys.argv[1:])
+    log_dir = week_path(LOG_DIR, week_label(anchor or date.today()))
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, f"{datetime.now():%Y%m%d}.log")
     console = sys.stdout

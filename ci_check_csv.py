@@ -15,12 +15,13 @@ assert "NO-SUCH-HOST-XYZ" not in files, "unreachable host should not produce CSV
 
 for name, path in files.items():
     df = pd.read_csv(path, dtype=str, encoding="utf-8-sig")
-    assert list(df.columns) == ["LevelDisplayName", "Id", "LogName", "Message", "TimeCreated", "Count"], df.columns
+    assert list(df.columns) == ["LevelDisplayName", "Id", "ProviderName", "LogName", "Message", "TimeCreated", "Count"], df.columns
     levels = set(df["LevelDisplayName"].dropna())
     assert levels <= {"重大", "錯誤", "警告"}, f"{name}: unexpected levels {levels}"
     assert df["LevelDisplayName"].notna().all(), f"{name}: empty level"
+    assert df["ProviderName"].notna().all(), f"{name}: empty ProviderName"
     print(f"{name}: {len(df)} rows, levels={sorted(levels)}")
-    print(df[["LevelDisplayName", "Id", "LogName", "TimeCreated", "Count"]].head(5).to_string())
+    print(df[["LevelDisplayName", "Id", "ProviderName", "LogName", "TimeCreated", "Count"]].head(5).to_string())
 
 # server-list run used an exclude file with 11, 46
 ids = set(pd.read_csv(files["LOCALHOST"], dtype=str, encoding="utf-8-sig")["Id"])

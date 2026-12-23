@@ -1,9 +1,9 @@
 # 週檢小幫手
 
-依每週系統檢核產出的 CSV，自動完成兩件事：
+**每天**撈一次各伺服器的 Windows event log，**每週**撈一次硬體監控數據、填一次記錄表：
 
-1. 在 **BOS_SystemCheck.xlsx** 填寫每台伺服器的「警告 / 錯誤」O/X 與備註
-2. 把 CSV 全部內容貼到 **系統檢核問題追蹤.xlsx** 留存紀錄
+1. 在 **BOS 系統穩定健檢狀態記錄表**（檢核表）填寫每台伺服器的「警告 / 錯誤」O/X、監控欄與備註
+2. 把這一週的錯誤 / 警告事件貼到 **系統檢核問題追蹤.xlsx** 留存紀錄
 
 流程圖：[docs/flowchart.md](docs/flowchart.md)
 
@@ -13,13 +13,14 @@
 
 | 檔案 | 說明 |
 |---|---|
-| `fill_check.py` | 主程式：填檢核表 + 貼追蹤表 |
+| `run_daily.bat` | **每天**執行：撈前一天的 event log |
+| `run_weekly.bat` | **每週**執行：Kettle 匯出監控數據 → monitor_check → fill_check 填表 |
+| `run_weekly.ps1` | 兩個 bat 的流程本體（`-Mode daily` = 每天；不加 = 每週） |
+| `EventLogCheck.ps1` / `EventLogCheck_Local.ps1` | 撈事件檢視器（遠端依伺服器清單 / 只撈本機） |
+| `fill_check.py` | 填檢核表 + 貼追蹤表（讀這一週的每日 CSV） |
+| `monitor_check.py` | 監控數據分析：Kettle 匯出的 CSV 有沒有超過 spec、使用量是否持續上升、資料是否缺漏 |
 | `search_ignore.py` | 可忽略事件ID 搜尋工具（互動式 CLI） |
-| `monitor_check.py` | 監控數據分析：Kettle 匯出的 CSV 有沒有超過 spec、使用量是否持續上升 |
-| `config.json` | **共用設定檔**：Kettle、monitor_check、fill_check 都讀這一份（路徑、template、工作表、欄位標題） |
-| `csv/` | 放每週的 CSV 檢核結果 |
-| `BOS_SystemCheck.xlsx` | 系統檢核表（要填 O/X 的表） |
-| `系統檢核問題追蹤.xlsx` | 問題追蹤表，內含「可忽略事件ID」清單與「事件檢視器_BOS」 |
+| `config.json` | **共用設定檔**：撈取腳本、Kettle、monitor_check、fill_check 都讀這一份 |
 
 ## 環境需求
 
@@ -27,124 +28,72 @@
 pip install pandas openpyxl
 ```
 
-## 一鍵執行（撈 event log → Kettle + monitor_check → 填表）
+## 排程（每天撈 event log、每週填表）
 
-> 公司網路看不到 GitHub 上的 `.bat` 檔時，請看同名的 `.txt`：[run_weekly.bat.txt](run_weekly.bat.txt)、[build_exe.bat.txt](build_exe.bat.txt)。
+> 公司網路看不到 GitHub 上的 `.bat` 檔時，請看同名的 `.txt`：[run_daily.bat.txt](run_daily.bat.txt)、
+> [run_weekly.bat.txt](run_weekly.bat.txt)、[build_exe.bat.txt](build_exe.bat.txt)。
 > 內容與 `.bat` 完全相同（全英文），把副檔名 `.txt` 去掉就是 bat。
 
 ```
 D:\SystemCheck\
-├─ run_weekly.bat          ← 每週點這個
-├─ run_weekly.ps1          每週流程本體（run_weekly.bat 呼叫它；設定全部讀 config.json）
+├─ run_daily.bat           ← 每天排程（撈前一天的 event log）
+├─ run_weekly.bat          ← 每週排程（Kettle + monitor_check + 填表）
+├─ run_weekly.ps1          兩個 bat 的流程本體（設定全部讀 config.json）
 ├─ EventLogCheck.ps1       撈事件檢視器 → EventLog\日期_伺服器名.csv
 ├─ serverlist.txt          伺服器清單（一行一台）
 ├─ excluded_ids.txt        撈取時直接排除的事件 ID
 ├─ fill_check.exe          填檢核表、貼追蹤表（單一檔案；沒有 exe 時用 Python 執行 fill_check.py）
 ├─ monitor_check.exe       監控數據分析報表（Kettle 匯出的 CSV）
 ├─ search_ignore.py / .exe 可忽略事件ID 搜尋
-├─ config.json             共用設定檔（Kettle、monitor_check、fill_check）
+├─ config.json             共用設定檔
 ├─ monitor\                Kettle 匯出的監控 CSV（主機名.csv，每次覆蓋）
-├─ EventLog\               CSV 輸出（每週累積）
-└─ logs\                   執行紀錄（日期.log；本機版為 日期_電腦名稱.log）
+├─ EventLog\               每日 CSV（每天累積，一台一天一個檔）
+└─ logs\                   執行紀錄（執行日期.log；本機版為 日期_電腦名稱.log）
 ```
 
-### 撈取腳本（兩個版本）
+用 Windows 工作排程器建兩個工作（「程式或指令碼」填 bat 的完整路徑，「新增引數」填 `/nopause`，
+排程時就不會停在「按任意鍵繼續」；直接雙擊執行時不用加）：
 
-| 腳本 | 在哪裡執行 | 撈誰 | 輸出 |
-|---|---|---|---|
-| `EventLogCheck.ps1` | 你的電腦（`run_weekly.bat` 用這支） | `serverlist.txt` 裡的每台伺服器（遠端） | `EventLog\日期_伺服器名.csv` |
-| `EventLogCheck_Local.ps1` | 每台伺服器上 | 本機 | `EventLog\日期_電腦名稱.csv` |
-
-共同行為：
-- 只抓 **重大 / 錯誤 / 警告**（Level 1~3），不抓資訊；預設近 7 天
-- 同一來源、同一 ID 只留一筆，`TimeCreated` 為最近一次發生時間，`Count` 為期間內次數
-- 某個記錄檔讀取失敗會寫進 log；整台連不上時**不產生 CSV**，log 最後列出「撈取失敗」的伺服器
-- 排除後沒有任何錯誤/警告的伺服器**不產生 CSV**，只在 log 記錄（檢核表那一列不會自動填，請手動填 O O）
-- 結束碼：`0` 有寫出 CSV、`1` 錯誤（資料夾無法寫入／全部伺服器失敗）、`2` 沒有任何事件可報告（bat 會略過填表）
-- 開始時會測試輸出與 log 資料夾能否寫入；不行就顯示執行帳號並停止（共用資料夾需給該帳號「修改」權限）
-- log：`EventLogCheck.ps1` 與 fill_check 共用 `logs\日期.log`；`EventLogCheck_Local.ps1` 寫 `logs\日期_電腦名稱.log`（例如 `20261029_T1-WFA-AP02V.log`），多台寫到同一個共用資料夾也分得開
-- **排除 ID**：`excluded_ids.txt`（預設 `D:\SystemCheck\excluded_ids.txt`，可用 `-ExcludeFile` 指定）裡的事件 ID 直接不寫進 CSV，
-  所以不會出現在檢核表備註與追蹤表。檔案不存在就不排除。一行一個或用逗號分隔，`#` 之後是註解。
-  log 會記錄載入了幾個 ID、每台排除了幾筆事件。
-
-**路徑設定（run_weekly.bat）**：`run_weekly.ps1` 讀 `D:\SystemCheck\config.json`，用參數傳給撈取腳本，
-**不用改 ps1**：
-
-| config.json | ps1 參數 | 說明 |
+| 工作 | 時間 | 內容 |
 |---|---|---|
-| `paths.csv_dir` | `-OutDir` | CSV 輸出資料夾（就是 fill_check 讀的資料夾，兩邊自動一致） |
-| `log_dir` | `-LogDir` | log 資料夾 |
-| `eventlog.server_list` | `-ServerList` | 伺服器清單（只有 EventLogCheck.ps1） |
-| `eventlog.exclude_file` | `-ExcludeFile` | 排除 ID 清單 |
-| `eventlog.days` / `start_time` / `end_time` | `-Days` / `-StartTime` / `-EndTime` | 撈取區間，空字串 = 不設定 |
+| `run_daily.bat /nopause` | **每天** 00:30 之類的時間（過了午夜） | 撈**昨天 00:00 ~ 今天 00:00** 的 event log，每台一個 `EventLog\昨天日期_伺服器名.csv` |
+| `run_weekly.bat /nopause` | **每週一次**，排在當天 run_daily 之後，下班後或清晨 | Kettle 撈 7 天監控數據 → monitor_check → fill_check 讀**前 7 天的每日 CSV** 填表 |
 
-```json
-"eventlog": {
-    "server_list": "D:/SystemCheck/serverlist.txt",
-    "exclude_file": "D:/SystemCheck/excluded_ids.txt",
-    "days": 7,
-    "start_time": "",
-    "end_time": ""
-}
+例：週四 07:00 跑 run_weekly → 填 W 週（週四所在的 ISO 週）的記錄表，事件 = 上週四 ~ 這週三，
+這 7 天的每日 CSV 由每天 00:30 的 run_daily 產生。
+
+### run_daily.bat（每天）
+
+執行 `run_weekly.ps1 -Mode daily`：讀 config.json，把路徑當參數執行 `weekly.collector` 指定的撈取腳本
+（預設 `EventLogCheck.ps1`），區間固定為**昨天 00:00 ~ 今天 00:00**。
+
+| 結果 | 結束碼 | 之後 |
+|---|---|---|
+| 撈到事件，寫出 CSV | 0 | — |
+| 排除後沒有任何事件（不產生 CSV） | 0 | 填表時這天沒事件的伺服器算 O |
+| 某幾台連不上 | 0 | log 記錄 `FAILED: <伺服器>`；填表時這幾台不能填 O（見下方「沒撈到的日子」） |
+| 全部失敗、資料夾無法寫入、讀不到 config.json | 1 | 填表時這天算沒有撈取紀錄 |
+
+漏跑某一天（電腦關機、排程失敗）時，可以補撈那一天：
 ```
-- 路徑可用 `{week}` / `{yy}` / `{ww}`（撈取區間結束日的 ISO 週；`{yyyy}` 只有 EventLogCheck.ps1 支援）、中文與 `\\server\share`（JSON 裡寫 `//server/share/...`）；相對路徑以 config.json 所在資料夾為基準
-- 畫面會先印出 `Config:` 與實際傳入的參數
-- config.json 沒有的設定不傳，ps1 改用自己的 SETTINGS 區塊
-
-**單獨執行 ps1 時**（例如本機版直接在伺服器上跑）才用 ps1 開頭的 `SETTINGS` 區塊（`$Settings = @'` 到 `'@` 之間），例如：
+powershell -ExecutionPolicy Bypass -File EventLogCheck.ps1 -StartTime 2026-12-20 -EndTime 2026-12-21
 ```
-$Settings = @'
-OutDir      = \\xintec.com.tw\Supporting_Org\中文資料夾\BOS\Z0_Others\SystemCheck\EventLog
-LogDir      = \\xintec.com.tw\Supporting_Org\中文資料夾\BOS\Z0_Others\SystemCheck\logs
-ExcludeFile = D:\SystemCheck\excluded_ids.txt
-Days        = 7
-'@
-```
-可以寫中文資料夾與共用資料夾路徑：程式會自己判斷 ps1 的存檔編碼（UTF-8 有無 BOM、ANSI 都可以）重新讀這一段，
-不會再變成亂碼。輸出或 log 資料夾無法建立/寫入、或所有伺服器都失敗時，ps1 會以結束碼 1 結束，`run_weekly.bat` 會停下不填表。
-單獨執行 ps1 時，SETTINGS 的 `OutDir` 要和 config.json 的 `paths.csv_dir` 指同一個位置（用 run_weekly.bat 時自動一致）。
+結束時間是 00:00 時，CSV 檔名用前一天的日期（`20261220_伺服器.csv`），和 run_daily 產生的一樣。
+補撈的紀錄寫在**當天**的 log，fill_check 會讀到（同一天撈過多次以最後一次為準）。
 
-**撈取時間**：config.json 的 `eventlog.start_time` / `end_time`（單獨執行時為 SETTINGS 的 `StartTime` / `EndTime`）（格式 `yyyy-MM-dd` 或 `yyyy-MM-dd HH:mm`，只寫日期 = 當天 00:00）：
-
-| 設定 | 撈取區間 |
-|---|---|
-| 都不設定（預設） | 現在往前 7 天 |
-| 只設 `Days` | 現在往前 `Days` 天 |
-| 只設 `StartTime` | `StartTime` ～ 現在 |
-| `StartTime` + `EndTime` | 指定區間，例：`2026-10-15` ～ `2026-10-22` |
-
-CSV 檔名的日期與路徑中的 `{week}` 依**結束時間**那天決定，補撈過去某週後用 `fill_check --week` 指定同一週處理：
-```
-powershell -ExecutionPolicy Bypass -File EventLogCheck.ps1 -StartTime 2026-10-15 -EndTime 2026-10-22
-fill_check.exe --week W2643
-```
-
-命令列參數（可省略，有給會覆蓋 SETTINGS）：
-```
-powershell -ExecutionPolicy Bypass -File EventLogCheck.ps1 -ServerList D:\SystemCheck\serverlist.txt -OutDir D:\SystemCheck\EventLog -LogDir D:\SystemCheck\logs -Days 7
-powershell -ExecutionPolicy Bypass -File EventLogCheck_Local.ps1 -OutDir \\fileserver\SystemCheck\EventLog -Days 7
-```
-本機版的 `-OutDir` 可設成共用資料夾，讓各台伺服器的 CSV 集中到同一處給 fill_check 讀。
-
-`serverlist.txt` 一行一台，空行與 `#` 開頭的行會略過。
-
-CSV 多了 `TimeCreated`、`Count` 欄位；追蹤表想顯示的話，在追蹤表加標題（例如「發生時間」「次數」），
-再於 config.json 的 `track.columns` 加上 `"發生時間": "TimeCreated", "次數": "Count"`。
-
-`run_weekly.bat` 可直接雙擊執行（它只呼叫同資料夾的 `run_weekly.ps1`），依序：
+### run_weekly.bat（每週）
 
 | 步驟 | 內容 | 失敗時 |
 |---|---|---|
-| [1/4] 撈 event log | 讀 config.json，把路徑當參數執行 `weekly.collector` 指定的撈取腳本（預設 `EventLogCheck.ps1`；只撈本機時改成 `EventLogCheck_Local.ps1`） | 讀不到 config.json 或結束碼 1（資料夾無法使用或全部伺服器失敗）→ **整個停止**，不跑 Kettle、不填表；結束碼 2（沒有事件）照常往下 |
-| [2/4] Kettle | **切換到 Kettle 安裝資料夾**執行 `weekly.kitchen /file:weekly.kettle_job`（Kitchen.bat 用相對路徑，`weekly.kitchen` 要指向安裝資料夾裡的 Kitchen.bat，例 `D:/Kettle94/Kitchen.bat`），Kettle 的 log 附加到每日 log `log_dir\yyyyMMdd.log`（Job 讀 config.json，見「Kettle 完整作法」） | Kitchen / Job 找不到或結束碼非 0 → 跳過 [3/4]，**繼續填表但監控欄清空** |
-| [3/4] monitor_check | 有 `monitor_check.exe` 就執行 exe，沒有就用 Python 執行 `monitor_check.py`，產生監控報表 | 結束碼非 0 → 只顯示警告（含結束碼），**監控欄照常填**：fill_check 自己讀 Kettle CSV 判斷，報表只是明細 |
-| [4/4] fill_check | 有 `fill_check.exe`（同資料夾）就執行 exe，沒有就用 Python；[2] Kettle 失敗時加 `--clear-monitor` | 依結果顯示 `Done.` 或錯誤訊息 |
+| [1/3] Kettle | **切換到 Kettle 安裝資料夾**執行 `weekly.kitchen /file:weekly.kettle_job`（Kitchen.bat 用相對路徑，`weekly.kitchen` 要指向安裝資料夾裡的 Kitchen.bat，例 `D:/Kettle94/Kitchen.bat`），Kettle 的 log 附加到每日 log `log_dir\yyyyMMdd.log`（Job 讀 config.json，見「Kettle 完整作法」） | Kitchen / Job 找不到或結束碼非 0 → 跳過 [2/3]，**繼續填表但監控欄清空** |
+| [2/3] monitor_check | 有 `monitor_check.exe` 就執行 exe，沒有就用 Python 執行 `monitor_check.py`，產生監控報表 | 結束碼非 0 → 只顯示警告（含結束碼），**監控欄照常填**：fill_check 自己讀 Kettle CSV 判斷，報表只是明細 |
+| [3/3] fill_check | 有 `fill_check.exe`（同資料夾）就執行 exe，沒有就用 Python；[1] Kettle 失敗時加 `--clear-monitor` | 依結果顯示 `Done.` 或錯誤訊息；結束碼 3 = Excel 被開著沒存檔，稍後重跑 |
 
-最後列出失敗的步驟（`[WARN] Failed steps: Kettle`），停在視窗等按任意鍵。
+每週不再撈 event log（每天已經撈了）。最後列出失敗的步驟（`[WARN] Failed steps: Kettle`）。
 
-**log 全部在同一個檔案**：config.json 的 `log_dir\yyyyMMdd.log`（例 `20261110.log`），依序包含
-run_weekly 的步驟訊息、EventLogCheck.ps1、Kettle（Kitchen 的完整 log）、monitor_check、fill_check；
-同一天跑多次就接在後面，每次以 `===== run_weekly start ... =====` 開頭。
+**log 全部在同一個檔案**：config.json 的 `log_dir\yyyyMMdd.log`（執行當天，例 `20261223.log`），依序包含
+run_daily / run_weekly 的步驟訊息、EventLogCheck.ps1、Kettle（Kitchen 的完整 log）、monitor_check、fill_check；
+同一天跑多次就接在後面，每次以 `===== run_daily start ... =====` / `===== run_weekly start ... =====` 開頭。
 （EventLogCheck_Local.ps1 單獨在伺服器上跑時照舊寫 `日期_電腦名稱.log`）
 
 流程的設定在 config.json 的 `weekly`（依實際安裝位置修改；bat 不用改，放在哪個資料夾就以那個資料夾為基準）：
@@ -159,21 +108,105 @@ run_weekly 的步驟訊息、EventLogCheck.ps1、Kettle（Kitchen 的完整 log�
 
 監控欄清空 = 範本中 CPU / Memory / … 打 O 的格子變空白、備註不寫 `[監控]`，事件檢視器欄照常填寫。
 
-也可以排進 Windows 工作排程器，每週固定時間執行 `run_weekly.bat`。
+### 撈取腳本（兩個版本）
 
-## 每週作業流程
+| 腳本 | 在哪裡執行 | 撈誰 | 輸出 |
+|---|---|---|---|
+| `EventLogCheck.ps1` | 你的電腦（`run_daily.bat` 用這支） | `serverlist.txt` 裡的每台伺服器（遠端） | `EventLog\日期_伺服器名.csv` |
+| `EventLogCheck_Local.ps1` | 每台伺服器上 | 本機 | `EventLog\日期_電腦名稱.csv` |
 
-### 1. 放入 CSV
+共同行為：
+- 只抓 **重大 / 錯誤 / 警告**（Level 1~3），不抓資訊；單獨執行時預設近 7 天，run_daily 固定撈昨天
+- CSV 欄位：`LevelDisplayName, Id, ProviderName, LogName, Message, TimeCreated, Count`
+  - `ProviderName` = 事件來源（事件檢視器的「來源」，例 `Microsoft-Windows-TPM-WMI`）
+  - 同一來源、同一 ID 只留一筆，`TimeCreated` 為最近一次發生時間，`Count` 為期間內次數
+- CSV 檔名的日期 = 區間**結束**那天；結束時間是 00:00 時用前一天（`昨天 00:00 ~ 今天 00:00` → 昨天的日期）
+- 某個記錄檔讀取失敗會寫進 log；整台連不上時**不產生 CSV**，log 最後列出 `FAILED: <伺服器>`
+- 排除後沒有任何錯誤/警告的伺服器**不產生 CSV**，只在 log 記錄
+- 結束碼：`0` 有寫出 CSV、`1` 錯誤（資料夾無法寫入／全部伺服器失敗）、`2` 沒有任何事件可報告
+- 開始時會測試輸出與 log 資料夾能否寫入；不行就顯示執行帳號並停止（共用資料夾需給該帳號「修改」權限）
+- log：`EventLogCheck.ps1` 寫在**執行當天**的 `logs\日期.log`（與 run_daily、fill_check 共用）；
+  `EventLogCheck_Local.ps1` 寫 `logs\日期_電腦名稱.log`（例如 `20261029_T1-WFA-AP02V.log`），多台寫到同一個共用資料夾也分得開
+- **排除 ID**：`excluded_ids.txt`（預設 `D:\SystemCheck\excluded_ids.txt`，可用 `-ExcludeFile` 指定）裡的事件 ID 直接不寫進 CSV，
+  所以不會出現在檢核表備註與追蹤表。檔案不存在就不排除。一行一個或用逗號分隔，`#` 之後是註解。
+  log 會記錄載入了幾個 ID、每台排除了幾筆事件。
 
-把本週的 CSV 放到 `csv/` 資料夾，檔名格式：
+**路徑設定**：`run_weekly.ps1` 讀 `D:\SystemCheck\config.json`，用參數傳給撈取腳本，**不用改 ps1**：
+
+| config.json | ps1 參數 | 說明 |
+|---|---|---|
+| `paths.csv_dir` | `-OutDir` | CSV 輸出資料夾（就是 fill_check 讀的資料夾，兩邊自動一致） |
+| `log_dir` | `-LogDir` | log 資料夾 |
+| `eventlog.server_list` | `-ServerList` | 伺服器清單（只有 EventLogCheck.ps1）；fill_check 也用它決定哪些列要填 |
+| `eventlog.exclude_file` | `-ExcludeFile` | 排除 ID 清單 |
+| （run_daily 自動帶） | `-StartTime` / `-EndTime` | 昨天 / 今天 |
+| `eventlog.days` | — | **每週填表讀幾天的每日 CSV**（預設 7） |
+
+```json
+"eventlog": {
+    "server_list": "D:/SystemCheck/serverlist.txt",
+    "exclude_file": "D:/SystemCheck/excluded_ids.txt",
+    "days": 7,
+    "start_time": "",
+    "end_time": ""
+}
+```
+- `start_time` / `end_time` 已不再使用（run_daily 固定撈昨天），保留在設定檔裡沒有影響
+- 路徑可用 `{week}` / `{yy}` / `{ww}`（CSV 資料夾 = 撈取那一天的 ISO 週；log 資料夾 = 執行當天的週；`{yyyy}` 只有 EventLogCheck.ps1 支援）、
+  中文與 `\\server\share`（JSON 裡寫 `//server/share/...`）；相對路徑以 config.json 所在資料夾為基準
+- 畫面會先印出 `Config:` 與實際傳入的參數
+- config.json 沒有的設定不傳，ps1 改用自己的 SETTINGS 區塊
+
+**單獨執行 ps1 時**（例如本機版直接在伺服器上跑）才用 ps1 開頭的 `SETTINGS` 區塊（`$Settings = @'` 到 `'@` 之間），例如：
+```
+$Settings = @'
+OutDir      = \\xintec.com.tw\Supporting_Org\中文資料夾\BOS\Z0_Others\SystemCheck\EventLog
+LogDir      = \\xintec.com.tw\Supporting_Org\中文資料夾\BOS\Z0_Others\SystemCheck\logs
+ExcludeFile = D:\SystemCheck\excluded_ids.txt
+Days        = 7
+'@
+```
+可以寫中文資料夾與共用資料夾路徑：程式會自己判斷 ps1 的存檔編碼（UTF-8 有無 BOM、ANSI 都可以）重新讀這一段，
+不會再變成亂碼。單獨執行 ps1 時，SETTINGS 的 `OutDir` 要和 config.json 的 `paths.csv_dir` 指同一個位置（用 bat 時自動一致）。
+本機版要每天撈時，在每台伺服器排程 `EventLogCheck_Local.ps1 -StartTime <昨天> -EndTime <今天>`，或用 `run_daily.bat`
+（config.json 的 `weekly.collector` 設成 `EventLogCheck_Local.ps1`）。
+
+**單獨執行時的撈取時間**：SETTINGS 的 `StartTime` / `EndTime`（格式 `yyyy-MM-dd` 或 `yyyy-MM-dd HH:mm`，只寫日期 = 當天 00:00）：
+
+| 設定 | 撈取區間 |
+|---|---|
+| 都不設定 | 現在往前 7 天 |
+| 只設 `Days` | 現在往前 `Days` 天 |
+| 只設 `StartTime` | `StartTime` ～ 現在 |
+| `StartTime` + `EndTime` | 指定區間，例：`2026-10-15` ～ `2026-10-16`（= 10/15 一整天） |
+
+命令列參數（可省略，有給會覆蓋 SETTINGS）：
+```
+powershell -ExecutionPolicy Bypass -File EventLogCheck.ps1 -ServerList D:\SystemCheck\serverlist.txt -OutDir D:\SystemCheck\EventLog -LogDir D:\SystemCheck\logs -StartTime 2026-12-20 -EndTime 2026-12-21
+powershell -ExecutionPolicy Bypass -File EventLogCheck_Local.ps1 -OutDir \\fileserver\SystemCheck\EventLog -Days 7
+```
+本機版的 `-OutDir` 可設成共用資料夾，讓各台伺服器的 CSV 集中到同一處給 fill_check 讀。
+
+`serverlist.txt` 一行一台，空行與 `#` 開頭的行會略過。
+
+CSV 的 `TimeCreated`、`Count` 預設不貼到追蹤表；想顯示的話，在追蹤表加標題（例如「發生時間」「次數」），
+再於 config.json 的 `track.columns` 加上 `"發生時間": "TimeCreated", "次數": "Count"`（多天合併後是最後一次發生時間、7 天合計次數）。
+
+## 每週填表（fill_check）
+
+### 1. 每日 CSV
+
+run_daily 每天產生，檔名格式：
 
 ```
-日期_伺服器名.csv      例: 20261015_P3-WFA-AP01V.csv
+撈取那一天_伺服器名.csv      例: 20261015_P3-WFA-AP01V.csv
 ```
 
-- 伺服器名要與 BOS_SystemCheck.xlsx 第一欄的名稱相同（不分大小寫）
-- 日期用來計算週別；省略日期時以執行當天計算
-- CSV 需有 `ID`、`事件分類`、`事件說明` 欄位（欄名可在 config.json 修改），編碼 UTF-8 或 Big5 皆可
+- 伺服器名要與檢核表第一欄的名稱相同（不分大小寫）
+- fill_check 讀**填表日前 `eventlog.days` 天**（預設 7 天，**不含填表當天**）的檔案，例：12/23 填表 → 讀 12/16 ~ 12/22；其他日期的檔案略過
+- 同一台伺服器多天的 CSV **合併成一份**：同一等級 + 事件 ID + 來源 + 記錄檔只留一筆，次數加總、說明與時間取最新那天的
+- `paths.csv_dir` 有 `{week}` 時，每一天到它所在週的資料夾找（7 天跨兩週時兩個資料夾都讀）
+- CSV 需有 `Id`、`LevelDisplayName`、`Message` 欄位（欄名可在 config.json 修改），`ProviderName` 沒有也可以（舊版 CSV），編碼 UTF-8 或 Big5 皆可
 - 只讀等級為「錯誤」「警告」的事件（「重大 / Critical」算錯誤），「資訊」等其他等級一律略過，不填檢核表也不貼追蹤表
 
 ### 2. 更新可忽略清單（視需要）
@@ -183,14 +216,17 @@ run_weekly 的步驟訊息、EventLogCheck.ps1、Kettle（Kitchen 的完整 log�
 
 ### 3. 執行
 
-先**關閉**兩個 Excel 檔，再執行：
+平常由 `run_weekly.bat` 執行。手動執行時：
 
 ```
-python fill_check.py
+python fill_check.py                         # 今天填表：本週記錄表、前 7 天的每日 CSV
+python fill_check.py --date 2026-12-17       # 重跑過去某週：當成在 12/17 填表（W2651、12/10 ~ 12/16）
+python fill_check.py --week W2651            # 那一週中與今天同一個星期幾（今天週三 → 12/16）
 python fill_check.py <csv資料夾> <檢核表xlsx> <追蹤表xlsx>   # 暫時指定其他路徑
 ```
 
 三個路徑平常設定在 config.json 的 `paths`（見下方「設定檔」）。路徑不存在時程式會直接提示並停止。
+重跑過去某週建議用 `--date` 指定當初填表的那一天，讀到的日子才會和當初一樣。
 
 ### 檢核表範本模式（每週產生完整檔案）
 
@@ -211,20 +247,24 @@ python fill_check.py <csv資料夾> <檢核表xlsx> <追蹤表xlsx>   # 暫時�
 - `output` 路徑可用 `{week}`（W2642）、`{yy}`（26）、`{ww}`（42），週別資料夾不存在會自動建立
 - CSV 也可以放在每週的資料夾：ps1 SETTINGS 的 `OutDir` 與 config.json 的 `paths.csv_dir` 都可以寫 `{week}`，例如
   `Z:\Supporting_Org\資訊及通訊技術處\80 品質管理\System Check\{week}\Reference\BOS`。兩邊用同一套 ISO 週別（週一到週日），
-  ps1 依執行當天、fill_check 依今天（或 `--week`）換成 `W2643`
+  依**撈取那一天**換成 `W2643`（週日的 CSV 在週日那週的資料夾）；fill_check 每一天到它所在週的資料夾找
 - 網路磁碟機代號（例如 `Z:`）只在使用者登入時存在；工作排程器設成「不論使用者是否登入都執行」時，請改用 `\\伺服器\共用` 的 UNC 路徑
 - 當週檔已存在（重跑）就以它為底更新，手動填的 CPU、Memory 等欄位會保留；不存在才從範本產生
 - **有底色的格子**（灰、黑、黃色分隔列…）與合併儲存格一律不填
-- 有本週 CSV 的伺服器：依事件填 O/X 與備註；**沒有本週 CSV 的伺服器：事件檢視器兩欄填 O O**（事件全部被排除）
-- **撈取失敗的伺服器不填 O O**：fill_check 讀本週的每日 log（`log_dir\yyyyMMdd.log`，取週內最新一天）裡**最後一次** EventLogCheck 的
-  `FAILED: <伺服器>`，這些伺服器（又沒有本週 CSV 時）事件兩欄留空白，備註寫 `[事件] 撈取失敗：RPC 伺服器無法使用。` 這類原因，
-  最後彙總也會列出；之後重撈成功就照常填
-- **對照 server list**（`eventlog.server_list`，和 EventLogCheck.ps1 用同一個檔案）：
-  - 檢核表有、**清單沒有**、又沒有本週 CSV 的伺服器 = 根本沒撈過 → 事件兩欄留空白，備註寫 `[事件] 不在 server list，未撈取`，彙總列出
+- 有 CSV 的伺服器：依這幾天合併後的事件填 O/X 與備註；**這幾天都撈到、又沒有 CSV 的伺服器：事件檢視器兩欄填 O O**（沒有事件）
+- **沒撈到的日子不能填 O**：fill_check 讀每日 log（`log_dir\yyyyMMdd.log`）裡 EventLogCheck 每一次的執行紀錄
+  （`Period` 區間、`FAILED: <伺服器>`），逐日檢查這 7 天：
+  - 某天沒有完成的撈取紀錄（run_daily 沒跑、中斷、全部失敗前就停止）→ **所有伺服器**這天都算沒撈到，彙總列出日期
+  - 某天的最後一次撈取中 `FAILED: <伺服器>`（例：RPC 連不上）→ 這台這天算沒撈到
+  - 有沒撈到的日子：**X 照填**（已經知道有問題），**原本會填 O 的欄留空白**，備註寫
+    `[事件] 未完整撈取：10/14 撈取失敗（RPC 伺服器無法使用。）；10/16 沒有撈取紀錄`，彙總也會列出
+  - 補撈那一天（見上方 run_daily）後重跑 fill_check 就照常填
+- **不在 server list 的伺服器整列不動**（`eventlog.server_list`，和 EventLogCheck.ps1 用同一個檔案）：
+  - 檢核表有、**清單沒有**的伺服器：事件、防毒、連結、監控欄、備註都保持範本（或當週檔）原樣，彙總不列出
   - **清單有、檢核表找不到**的伺服器 → 彙總列出 `in server list but not in check sheet`（通常是名稱打錯或檢核表漏了這一列）
-  - 事件兩欄都是底色的列（不檢查事件）不受影響；清單讀不到時提醒並照舊填 O O；
-    `weekly.collector` 是 `EventLogCheck_Local.ps1`（只撈本機）時不檢查
-- 防毒軟體欄全部填 O
+  - 清單讀不到時提醒並全部照填；`weekly.collector` 是 `EventLogCheck_Local.ps1`（只撈本機）時不檢查清單，也不檢查每日撈取紀錄
+- 事件兩欄都是底色的列（不檢查事件）只填防毒與連結
+- 防毒軟體欄填 O（不在 server list 的列不填）
 - 連結欄：設定 `link_target` 時，每一列的超連結由程式產生，例如只連到當週的 BOS 資料夾：
   ```json
   "link_target": "//xintec.com.tw/tsm/Supporting_Org/資訊及通訊技術處/80 品質管理/System Check/{week}/Reference/BOS",
@@ -234,8 +274,8 @@ python fill_check.py <csv資料夾> <檢核表xlsx> <追蹤表xlsx>   # 暫時�
   `link_text` 是格子顯示的文字：`"Evidence_{week}"` → `Evidence_W2643`、`"Evidence_W{ww}"` → `Evidence_W43`、
   `"BOS - {host}_Evidence_W{ww}"` → `BOS - erpdis02_Evidence_W43`；`null` = 沿用範本原本的文字並換週別，空白格顯示 `BOS`。
   有底色的連結格不會加連結。不設定 `link_target` 時，只把範本既有連結的 `W2640` → `W2642`、`_W40` → `_W42`
-- 只處理**本週**的 CSV（今天所在的 ISO 週）；補跑其他週用 `python fill_check.py --week W2641`
-- 不設定 `template` 時維持原本行為（直接改 `paths.check_xlsx`），但一樣只處理本週的 CSV
+- 記錄表的週別 = 填表當天所在的 ISO 週；重跑其他週用 `--date`（見上方「執行」）
+- 不設定 `template` 時直接改 `paths.check_xlsx`，只填有 CSV 的伺服器
 
 ### Excel 被別人開著時
 
@@ -255,17 +295,19 @@ Excel 開著檔案時會鎖住，任何程式都寫不進去。fill_check 會：
 
 ### 4. 程式處理內容
 
-對每一個 CSV：
+對每一台伺服器（這幾天的 CSV 合併後）：
 
-**(A) 填 BOS_SystemCheck.xlsx**
+**(A) 填檢核表**
 
 | 情況 | 警告欄 | 錯誤欄 | 備註 |
 |---|---|---|---|
-| 所有 ID 都在可忽略清單 | O | O | 空白 |
+| 沒有 CSV，或所有 ID 都在可忽略清單 | O | O | 空白 |
 | 有不在清單的「警告」事件 | X | — | 列出事件 |
 | 有不在清單的「錯誤」事件 | — | X | 列出事件 |
+| 有沒撈到的日子 | X 照填，其他留空白 | 同左 | 加一行 `[事件] 未完整撈取：…` |
+| 不在 server list | 不動 | 不動 | 不動 |
 
-沒有問題的那一欄填 O。備註格式：`[等級] ID 事件說明`，同一事件只記一次。
+沒有問題的那一欄填 O。備註格式：`[等級] ID (來源) 事件說明`，例 `[錯誤] 1801 (Microsoft-Windows-TPM-WMI) …`，同一事件只記一次。
 檢核表找不到該伺服器時會顯示「略過」，但仍會貼到追蹤表。
 
 **(B) 貼到 系統檢核問題追蹤.xlsx 的「事件檢視器_BOS」工作表**
@@ -275,15 +317,16 @@ Excel 開著檔案時會鎖住，任何程式都寫不進去。fill_check 會：
 | 標題 | 內容 |
 |---|---|
 | Server Name | 檔名中的伺服器名 |
-| 周 | 依檔名日期算 ISO 週次，`W` + 年後兩碼 + 週次，例：20261015 → `W2642` |
+| 周 | 填表當天的 ISO 週次，`W` + 年後兩碼 + 週次，例：2026-10-16 → `W2642` |
 | 錯誤/警告 | CSV 的 `LevelDisplayName` |
 | 事件識別碼 | CSV 的 `Id` |
 | 記錄檔名稱 | CSV 的 `LogName` |
+| 來源 | CSV 的 `ProviderName`（追蹤表沒有「來源」標題時略過並提醒，其他欄照貼；要貼的話在追蹤表加一欄「來源」） |
 | 事件內容 | CSV 的 `Message` |
 | 可能造成的影響、Action | 不動，人工填寫 |
 | 可忽略 | 程式填公式 `=IF(COUNTIF('可忽略事件ID'!$A$2:$A$25555,"="&D列)>0,"V","")`，在可忽略清單就顯示 V |
 
-- 只貼錯誤/警告事件（含可忽略的事件），資訊不貼
+- 只貼錯誤/警告事件（含可忽略的事件），資訊不貼；同一事件 7 天合併成一筆
 - 同一伺服器、同一週別的舊資料會先刪除再貼上，**重跑不會重複**（那幾列人工填的影響、Action 也會一起被刪）
 - 標題與 CSV 欄位的對應可在 config.json 的 `track.columns` 修改
 
@@ -363,7 +406,7 @@ ID> 200,1801
 
 分析 Kettle（`monitor.ktr`）每週匯出的每台主機 CSV（固定資料夾 `D:\SystemCheck\monitor\<主機>.csv`，每次覆蓋，**最近 7 天**、每分鐘一筆，
 只有 template 打 O 的欄位）。天數由 config.json 的 `monitor.days` 控制（SQL 用 `interval ${DAYS} day`）。
-Kettle 與 monitor_check 已包含在 `run_weekly.bat` 的 [2/4]、[3/4]，不用另外排程：
+Kettle 與 monitor_check 已包含在 `run_weekly.bat` 的 [1/3]、[2/3]，不用另外排程：
 
 ```
 time_min,cpu,memory,swap,disk1,disk2,disk3
@@ -644,7 +687,7 @@ Start → read_config.ktr → Write to log → Delete files → monitor.ktr → 
 | Transformation（monitor） | Browse 選 `D:\SystemCheck\kettle\monitor.ktr` |
 
 - 各步驟用**綠色（成功才往下）**的連線串起來，任一步失敗 Job 就以非 0 結束，`run_weekly.bat` 會把監控欄清空
-- 存成 `D:\SystemCheck\kettle\monitor.kjb`；每週由 `run_weekly.bat` 的 [2/4] 執行，不用另外排程
+- 存成 `D:\SystemCheck\kettle\monitor.kjb`；每週由 `run_weekly.bat` 的 [1/3] 執行，不用另外排程
 
 #### 4. 測試
 
@@ -676,7 +719,7 @@ Start → read_config.ktr → Write to log → Delete files → monitor.ktr → 
 
 ### 填進檢核表（fill_check）
 
-`config.json` 有 `monitor` 段時，fill_check 會分析本週（或 `--week` 指定週）的 Kettle 資料夾，
+`config.json` 有 `monitor` 段時，fill_check 會分析本週（或 `--date` / `--week` 指定週）的 Kettle 資料夾，
 填進檢核表的 CPU / Memory / SWAP / Disk 1 / Disk 2 / Disk 3 欄：
 
 ```json
@@ -699,7 +742,8 @@ Start → read_config.ktr → Write to log → Delete files → monitor.ktr → 
 - 哪些格子有打 O **一律從範本讀**（重跑時當週檔的 O 已換成結果），有底色的格子不寫
 - 備註和事件檢視器的內容並存；`[監控]` 開頭的行重跑時會先移除再寫，不會重複
 - Kettle 資料夾不存在：顯示 `[WARN] Monitor CSV folder not found`，監控欄清空
-- `--clear-monitor`（run_weekly.bat 在 Kettle 或 monitor_check 失敗時加上）：不讀監控資料，監控欄清空
+- `--clear-monitor`（run_weekly.bat 在 Kettle 失敗時加上）：不讀監控資料，監控欄清空
+- 不在 server list 的伺服器，監控欄也不動
 - `columns` 的左邊是檢核表的欄位標題（和第 `header_row` 列的文字整段相同或**第一行相同**即可，例 `Disk 1` 對 `Disk 1`↵`(C槽、[/])`），右邊是 Kettle CSV 的欄位
 - `trend` 為 null 時用 monitor_check 的預設（每天平均、5% / 1%）
 
@@ -754,6 +798,9 @@ Kettle SQL 的 CTE `d` 會留下「對不到類別（`item` 為 NULL）」或「
 |---|---|---|
 | `ignore_list` | `sheet` / `id_column` | 可忽略事件ID 的工作表與欄位 |
 | `csv` | `id_column` / `level_column` / `desc_column` | CSV 的 ID、等級（警告/錯誤）、說明欄名 |
+| | `provider_column` | CSV 的事件來源欄名（預設 `ProviderName`） |
+| `eventlog` | `days` | 每週填表讀幾天的每日 CSV（預設 7） |
+| | `server_list` | 撈取用的伺服器清單；不在清單的檢核表列整列不動 |
 | `check_sheet` | `sheet` | 工作表名稱，`null` = 第一個工作表 |
 | | `header_row` | 標題列在第幾列 |
 | | `warn_header` / `error_header` / `note_header` | 警告、錯誤、備註欄標題 |
@@ -761,7 +808,7 @@ Kettle SQL 的 CTE `d` 會留下「對不到類別（`item` 為 NULL）」或「
 | `track` | `sheet` | 追蹤表的工作表（例：`事件檢視器_BOS`） |
 | | `header_row` | 標題列在第幾列 |
 | | `host_header` / `week_header` | 伺服器、週別欄的標題（`Server Name` / `周`） |
-| | `columns` | 追蹤表標題 → CSV 欄位，例：`"事件識別碼": "Id"` |
+| | `columns` | 追蹤表標題 → CSV 欄位，例：`"事件識別碼": "Id"`、`"來源": "ProviderName"`；追蹤表沒有的標題略過並提醒 |
 | | `ignore_header` | 可忽略欄的標題，`null` = 不填 |
 | | `output` | 另存路徑，`null` = 覆寫原檔 |
 
@@ -773,7 +820,7 @@ Kettle SQL 的 CTE `d` 會留下「對不到類別（`item` 為 NULL）」或「
 
 | 檔案 | 內容 |
 |---|---|
-| `SystemCheck.zip` | 解壓到 `D:\` 會得到 `D:\SystemCheck\`：`config.json`（共用）、`fill_check.exe`、`monitor_check.exe`、`search_ignore.exe`、`run_weekly.bat`、`run_weekly.ps1`、`EventLogCheck.ps1`、空的 `EventLog\`、`logs\` |
+| `SystemCheck.zip` | 解壓到 `D:\` 會得到 `D:\SystemCheck\`：`config.json`（共用）、`fill_check.exe`、`monitor_check.exe`、`search_ignore.exe`、`run_daily.bat`、`run_weekly.bat`、`run_weekly.ps1`、`EventLogCheck.ps1`、空的 `EventLog\`、`logs\` |
 | `search_ignore.exe` | 只要搜尋工具時單獨下載 |
 
 使用前：
@@ -781,7 +828,9 @@ Kettle SQL 的 CTE `d` 會留下「對不到類別（`item` 為 NULL）」或「
    - 從舊版升級：把 `fill_check\config.json` 移到 `D:\SystemCheck\`（取代新版的範例前先比對內容），
      舊的 `monitor_check.json` 內容併進 `monitor` 段後刪除
 2. 準備 `D:\SystemCheck\serverlist.txt`（一行一台伺服器）
-3. 雙擊 `run_weekly.bat`
+3. 工作排程器：`run_daily.bat /nopause` 每天、`run_weekly.bat /nopause` 每週（見「排程」）
+   - 從舊版升級：追蹤表「事件檢視器_BOS」加一欄標題「來源」（不加也可以，只是不貼來源），
+     config.json 的 `track.columns` 加 `"來源": "ProviderName"`
 
 ## 打包成執行檔（Windows）
 
